@@ -1,7 +1,7 @@
 # seed_admin.py
 import asyncio
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from config.database import DATABASE_URL
 from app.models import Base, User, Role, UserRole, Admin
@@ -26,7 +26,9 @@ async def _seed_roles(db: AsyncSession):
 async def seed_master_admin():
     print("⏳ Starting database synchronization and master admin provisioning...")
 
+    # Enable uuid-ossp extension before creating tables
     async with engine.begin() as conn:
+        await conn.execute(text('CREATE EXTENSION IF NOT EXISTS "uuid-ossp";'))
         await conn.run_sync(Base.metadata.create_all)
 
     async with async_session() as session:
