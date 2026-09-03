@@ -1,0 +1,42 @@
+stages:
+  - build-and-deploy
+
+variables:
+  CONTAINER_NAME: "generic-school-management-backend"
+  IMAGE_NAME: "generic-school-management-backend"
+  CONTAINER_PORT: "8001"
+  DOCKER_HOST: "unix:///var/run/docker.sock"
+
+build_and_deploy:
+  stage: build-and-deploy
+  image: docker:29.3.1
+  only:
+    - reference
+  tags:
+    - docker-EPS
+  script:
+    - echo "Starting backend build and deployment process..."
+    - echo "Building Backend Docker image..."
+    - docker build -t $IMAGE_NAME:$CI_COMMIT_REF_SLUG -t $IMAGE_NAME:latest .
+    
+    - echo "Stopping and removing existing backend container..."
+    - docker stop $CONTAINER_NAME || true
+    - docker rm $CONTAINER_NAME || true
+    
+    - echo "Running new backend container with GitLab UI Environment variables..."
+    - |
+      docker run -d \
+        --name $CONTAINER_NAME \
+        --restart unless-stopped \
+        --network=host \
+        -v /home/aumble/ekdant_storage:/app/storage \
+        -e DATABASE_URL="$REF_DATABASE_URL" \
+        -e SECRET_KEY="$SECRET_KEY" \
+        -e ALGORITHM="HS256" \
+        -e ACCESS_TOKEN_EXPIRE_MINUTES="30" \
+        $IMAGE_NAME:latest
+        
+    - echo "Verifying backend deployment..."
+    - sleep 10
+    - docker ps | grep $CONTAINER_NAME
+    - echo "Backend deployment completed successfully."

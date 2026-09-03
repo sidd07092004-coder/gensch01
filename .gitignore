@@ -1,0 +1,12 @@
+.env
+.git
+__pycache__/
+
+# User-space PostgreSQL (extracted .deb binaries + data dir + socket)
+.pg16/
+.pgdata/
+.pgsocket/
+pg_*.log
+
+# Virtual environment
+.venv/

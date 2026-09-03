@@ -1,0 +1,26 @@
+"""School holidays scoped to an academic session."""
+from datetime import date
+from typing import Optional
+
+from sqlalchemy import String, Integer, Date, ForeignKey, CheckConstraint
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.models.base import Base
+
+
+class Holiday(Base):
+    __tablename__ = "holidays"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    academic_session_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("academic_sessions.id", ondelete="CASCADE"), nullable=False
+    )
+    title: Mapped[str] = mapped_column(String(150), nullable=False)
+    start_date: Mapped[date] = mapped_column(Date, nullable=False)
+    end_date: Mapped[date] = mapped_column(Date, nullable=False)
+
+    academic_session: Mapped["AcademicSession"] = relationship("AcademicSession")
+
+    __table_args__ = (
+        CheckConstraint("end_date >= start_date", name="ck_holidays_end_ge_start"),
+    )

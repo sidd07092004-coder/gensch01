@@ -1,0 +1,157 @@
+from fastapi import Depends, HTTPException, status
+from fastapi.security import APIKeyHeader
+from jose import jwt, JWTError
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
+from sqlalchemy.orm import selectinload
+
+from config.database import get_async_db
+from app.models.user import User, Role, RoleNameEnum, PermissionCode
+from config.settings import SECRET_KEY, JWT_ALGORITHM
+
+oauth2_scheme = APIKeyHeader(name="Authorization", auto_error=False)
+
+
+async def get_current_user(
+    token: str = Depends(oauth2_scheme),
+    db: AsyncSession = Depends(get_async_db),
+) -> User:
+    credentials_exception = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Could not validate credentials",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+    if not token:
+        raise credentials_exception
+    if token.lower().startswith("bearer "):
+        token = token[7:]
+
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[JWT_ALGORITHM])
+        user_id: str = payload.get("sub")
+        if user_id is None:
+            raise credentials_exception
+    except JWTError:
+        raise credentials_exception
+
+    query = (
+        select(User)
+        .options(selectinload(User.roles).selectinload(Role.permissions))
+        .where(User.id == user_id)
+    )
+    user = (await db.execute(query)).scalars().unique().one_or_none()
+    if user is None or not user.is_active:
+        raise credentials_exception
+    return user
+
+
+def _has_role(user: User, role: RoleNameEnum) -> bool:
+    role_names = {r.role_name for r in user.roles}
+    return role.value in role_names
+
+
+def _role_names(user: User) -> set:
+    return {r.role_name for r in user.roles}
+
+
+def _granted_permission_codes(user: User, db: AsyncSession | None = None) -> set:
+    """Return the set of permission codes the user's roles grant.
+
+    The system ADMIN / SUPER_ADMIN roles implicitly grant every permission.
+    A role holding the ``*`` wildcard permission also grants everything.
+    """
+    codes: set = set()
+    for role in user.roles:
+        if role.role_name in (RoleNameEnum.ADMIN.value, RoleNameEnum.SUPER_ADMIN.value):
+            codes.add(PermissionCode.ALL.value)
+        for perm in role.permissions:
+            codes.add(perm.permission_code)
+    return codes
+
+
+def user_has_permission(user: User, permission: str) -> bool:
+    """Non-async helper: is the user allowed to perform `permission`?"""
+    codes = _granted_permission_codes(user)
+    return PermissionCode.ALL.value in codes or permission in codes
+
+
+def user_has_any_staff_access(user: User) -> bool:
+    """True if the user is any kind of privileged staff (system admin OR a
+    role that has been granted at least one permission)."""
+    if _has_role(user, RoleNameEnum.ADMIN) or _has_role(user, RoleNameEnum.SUPER_ADMIN):
+        return True
+    return len(_granted_permission_codes(user)) > 0
+
+
+def require_permission(permission: str):
+    """Dependency factory: require the caller to hold `permission`.
+
+    Grants access to system admins and to any role (custom staff) that has
+    been granted the permission (or the ``*`` wildcard).
+    """
+    async def _dependency(user: User = Depends(get_current_user)):
+        if not user_has_permission(user, permission):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Missing permission: {permission}",
+            )
+        return user
+    return _dependency
+
+
+async def require_any_staff(user: User = Depends(get_current_user)):
+    """Gate the admin workspace: any privileged staff member may reach the
+    console, but individual endpoints enforce granular permissions."""
+    if not user_has_any_staff_access(user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have administrative access",
+        )
+    return user
+
+
+async def require_role(*allowed_roles: RoleNameEnum):
+    async def _dependency(user: User = Depends(get_current_user)):
+        if not any(_has_role(user, r) for r in allowed_roles):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You do not have the required permissions",
+            )
+        return user
+    return _dependency
+
+
+async def require_admin(user: User = Depends(get_current_user)):
+    if not (_has_role(user, RoleNameEnum.ADMIN) or _has_role(user, RoleNameEnum.SUPER_ADMIN)):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have the required administrative permissions",
+        )
+    return user
+
+
+async def require_teacher(user: User = Depends(get_current_user)):
+    if not _has_role(user, RoleNameEnum.TEACHER):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access Denied",
+        )
+    return user
+
+
+async def require_student(user: User = Depends(get_current_user)):
+    if not _has_role(user, RoleNameEnum.STUDENT):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access Denied",
+        )
+    return user
+
+
+async def require_parent(user: User = Depends(get_current_user)):
+    if not _has_role(user, RoleNameEnum.PARENT):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access Denied",
+        )
+    return user

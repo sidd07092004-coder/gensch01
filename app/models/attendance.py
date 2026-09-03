@@ -1,0 +1,44 @@
+"""Student attendance logs (tied to enrollments)."""
+import enum
+from datetime import date, datetime
+
+from sqlalchemy import (
+    Integer,
+    BigInteger,
+    Date,
+    String,
+    ForeignKey,
+    UniqueConstraint,
+    CheckConstraint,
+    func,
+    TIMESTAMP,
+)
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.models.base import Base
+
+
+class AttendanceStateEnum(str, enum.Enum):
+    PRESENT = "PRESENT"
+    ABSENT = "ABSENT"
+    LATE = "LATE"
+    EXCUSED = "EXCUSED"
+
+
+class StudentAttendanceLog(Base):
+    __tablename__ = "student_attendance_logs"
+    __table_args__ = (
+        UniqueConstraint("enrollment_id", "attendance_date", name="uq_attendance_enrollment_date"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    enrollment_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("student_academic_enrollments.id", ondelete="CASCADE"), nullable=False
+    )
+    attendance_date: Mapped[date] = mapped_column(Date, nullable=False)
+    status: Mapped[str] = mapped_column(String(10), nullable=False)
+    remarks: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+    enrollment: Mapped["StudentAcademicEnrollment"] = relationship(
+        "StudentAcademicEnrollment", back_populates="attendance_logs"
+    )
