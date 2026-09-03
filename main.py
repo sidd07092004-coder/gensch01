@@ -12,8 +12,8 @@ from fastapi.staticfiles import StaticFiles
 from config.settings import CORS_ORIGINS, SECRET_KEY  # noqa: F401 – validate on boot
 
 app = FastAPI(
-    title="EkDant Public School Backend API",
-    description="Backend for School Management",
+    title="Generic School Management Backend API",
+    description="Backend for Generic School Management System",
 )
 
 # ── CORS ───────────────────────────────────────────────────────────────
@@ -54,7 +54,7 @@ app.include_router(public.router)
 async def health_check():
     return {
         "status": "healthy",
-        "system": "Ekdant Public School Management Backend",
+        "system": "Generic School Management Backend",
     }
 
 
