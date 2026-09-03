@@ -1,0 +1,547 @@
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select, or_, and_
+from sqlalchemy.orm import selectinload
+from typing import List, Optional
+from datetime import date, datetime
+
+from config.database import get_async_db
+from app.api.dependencies import require_teacher, get_current_user
+from app.models.user import User, Teacher, Student
+from app.models.teacher_assign import TeacherClassAssignment, TeacherSubjectAssignment
+from app.models.academic import (
+    ClassSection,
+    Class,
+    Section,
+    AcademicSession,
+    Subject,
+    ClassSubject,
+    EnrollmentStatusEnum,
+)
+from app.models.enrolment import StudentAcademicEnrollment
+from app.models.attendance import StudentAttendanceLog, AttendanceStateEnum
+from app.models.grade import ExamTerm, ExamSchedule, AcademicGrade, StudentPerformanceLog
+from app.models.diary import TeacherDiary
+from app.models.holiday import Holiday
+
+from app.schemas.attendance import DailyAttendanceSubmit, AttendanceLogResponse
+from app.schemas.grade import (
+    GradeSubmit,
+    GradeResponse,
+    ExamTermResponse,
+    ReportCardResponse,
+    TermReport,
+    SubjectGradeDetail,
+    PerformanceLogCreate,
+    PerformanceLogResponse,
+)
+from app.schemas.diary import TeacherDiarySubmit, TeacherDiaryResponse
+from app.schemas.user import TeacherResponse
+from app.schemas.academic import EnrollmentResponse
+
+router = APIRouter(prefix="/teacher", tags=["Instructor Workspace Engine"])
+
+
+async def _teacher_or_403(db: AsyncSession, user: User) -> Teacher:
+    teacher = await db.get(Teacher, str(user.id))
+    if not teacher:
+        raise HTTPException(status_code=403, detail="Teacher profile not found for account")
+    return teacher
+
+
+def _teacher_response(teacher: Teacher, user: User) -> TeacherResponse:
+    return TeacherResponse(
+        id=str(teacher.id),
+        employee_code=teacher.employee_code,
+        first_name=teacher.first_name,
+        last_name=teacher.last_name,
+        gender=teacher.gender,
+        date_of_birth=teacher.date_of_birth,
+        joining_date=teacher.joining_date,
+        qualification=teacher.qualification,
+        base_salary=float(teacher.base_salary),
+        status=teacher.status,
+        unpaid_salary_balance=float(teacher.unpaid_salary_balance or 0),
+        email=user.email,
+        phone_number=user.phone_number,
+        is_active=user.is_active,
+    )
+
+
+@router.get("/profile", response_model=TeacherResponse)
+async def get_my_profile(
+    db: AsyncSession = Depends(get_async_db),
+    user: User = Depends(require_teacher),
+):
+    teacher = await _teacher_or_403(db, user)
+    return _teacher_response(teacher, user)
+
+
+@router.get("/my-class-sections", response_model=List[dict])
+async def my_class_sections(
+    db: AsyncSession = Depends(get_async_db),
+    user: User = Depends(require_teacher),
+):
+    teacher = await _teacher_or_403(db, user)
+    assignments = (
+        await db.execute(
+            select(TeacherClassAssignment)
+            .where(TeacherClassAssignment.teacher_id == str(teacher.id))
+            .options(selectinload(TeacherClassAssignment.class_section))
+        )
+    ).scalars().all()
+
+    result = []
+    for assignment in assignments:
+        cs = assignment.class_section
+        class_row = await db.get(Class, cs.class_id)
+        section_row = await db.get(Section, cs.section_id)
+        session_row = await db.get(AcademicSession, cs.academic_session_id)
+        result.append({
+            "assignment_id": assignment.id,
+            "class_section_id": cs.id,
+            "class_name": class_row.class_name if class_row else None,
+            "section_name": section_row.section_name if section_row else None,
+            "session": session_row.session_name if session_row else None,
+            "is_primary_class_teacher": assignment.is_primary_class_teacher,
+        })
+    return result
+
+
+@router.get("/my-subjects", response_model=List[dict])
+async def my_subjects(
+    db: AsyncSession = Depends(get_async_db),
+    user: User = Depends(require_teacher),
+):
+    teacher = await _teacher_or_403(db, user)
+    assignments = (
+        await db.execute(
+            select(TeacherSubjectAssignment)
+            .where(TeacherSubjectAssignment.teacher_id == str(teacher.id))
+            .options(selectinload(TeacherSubjectAssignment.class_subject))
+        )
+    ).scalars().all()
+
+    result = []
+    for assignment in assignments:
+        csub = assignment.class_subject
+        subject = await db.get(Subject, csub.subject_id) if csub else None
+        result.append({
+            "class_subject_id": csub.id,
+            "subject_code": subject.subject_code if subject else None,
+            "subject_name": subject.subject_name if subject else None,
+            "class_section_id": csub.class_section_id,
+        })
+    return result
+
+
+@router.get("/my-classroom", response_model=List[EnrollmentResponse])
+async def my_classroom(
+    class_section_id: Optional[int] = None,
+    db: AsyncSession = Depends(get_async_db),
+    user: User = Depends(require_teacher),
+):
+    teacher = await _teacher_or_403(db, user)
+
+    # Determine allowed class sections (primary assignment or explicit)
+    assigned_sections = (
+        await db.execute(
+            select(TeacherClassAssignment.class_section_id)
+            .where(TeacherClassAssignment.teacher_id == str(teacher.id))
+        )
+    ).scalars().all()
+
+    if class_section_id:
+        if class_section_id not in assigned_sections:
+            raise HTTPException(status_code=403, detail="Access Denied. Section not assigned to you.")
+        allowed = [class_section_id]
+    else:
+        allowed = list(assigned_sections)
+
+    if not allowed:
+        return []
+
+    query = (
+        select(StudentAcademicEnrollment)
+        .where(
+            StudentAcademicEnrollment.class_section_id.in_(allowed),
+            StudentAcademicEnrollment.enrollment_status == EnrollmentStatusEnum.ACTIVE.value,
+        )
+        .order_by(StudentAcademicEnrollment.roll_number)
+    )
+    return (await db.execute(query)).scalars().all()
+
+
+# =============================================================================
+# Attendance
+# =============================================================================
+
+@router.post("/attendance", status_code=201)
+async def submit_daily_attendance(
+    payload: DailyAttendanceSubmit,
+    db: AsyncSession = Depends(get_async_db),
+    user: User = Depends(require_teacher),
+):
+    teacher = await _teacher_or_403(db, user)
+
+    # Verify teacher handles this class section
+    assignment = await db.execute(
+        select(TeacherClassAssignment).where(
+            TeacherClassAssignment.teacher_id == str(teacher.id),
+            TeacherClassAssignment.class_section_id == payload.class_section_id,
+        )
+    )
+    if not assignment.scalar_one_or_none():
+        raise HTTPException(status_code=403, detail="Access Denied. Section not assigned.")
+
+    # Block attendance on holidays
+    holiday_check = await db.execute(
+        select(Holiday).where(
+            Holiday.start_date <= payload.attendance_date,
+            Holiday.end_date >= payload.attendance_date,
+        )
+    )
+    if holiday_check.scalar_one_or_none():
+        raise HTTPException(
+            status_code=400,
+            detail=f"Cannot submit attendance. {payload.attendance_date} is a holiday.",
+        )
+
+    for record in payload.records:
+        # ensure enrollment belongs to the class section
+        enroll = await db.get(StudentAcademicEnrollment, record.enrollment_id)
+        if not enroll or enroll.class_section_id != payload.class_section_id:
+            raise HTTPException(status_code=400, detail=f"Invalid enrollment {record.enrollment_id} for section")
+
+        # Upsert attendance for that enrollment/date
+        existing = await db.execute(
+            select(StudentAttendanceLog).where(
+                StudentAttendanceLog.enrollment_id == record.enrollment_id,
+                StudentAttendanceLog.attendance_date == payload.attendance_date,
+            )
+        )
+        log = existing.scalar_one_or_none()
+        if log:
+            log.status = record.status.value
+            log.remarks = record.remarks
+        else:
+            log = StudentAttendanceLog(
+                enrollment_id=record.enrollment_id,
+                attendance_date=payload.attendance_date,
+                status=record.status.value,
+                remarks=record.remarks,
+            )
+            db.add(log)
+
+    await db.commit()
+    return {"status": "success", "message": f"Attendance saved for {len(payload.records)} students"}
+
+
+@router.get("/classroom-attendance-history", response_model=List[AttendanceLogResponse])
+async def classroom_attendance_history(
+    class_section_id: Optional[int] = None,
+    start_date: Optional[date] = None,
+    end_date: Optional[date] = None,
+    db: AsyncSession = Depends(get_async_db),
+    user: User = Depends(require_teacher),
+):
+    teacher = await _teacher_or_403(db, user)
+    assigned = (
+        await db.execute(
+            select(TeacherClassAssignment.class_section_id)
+            .where(TeacherClassAssignment.teacher_id == str(teacher.id))
+        )
+    ).scalars().all()
+
+    if not assigned:
+        return []
+
+    enrollments = (
+        await db.execute(
+            select(StudentAcademicEnrollment.id).where(
+                StudentAcademicEnrollment.class_section_id.in_(assigned)
+            )
+        )
+    ).scalars().all()
+
+    if not enrollments:
+        return []
+
+    query = select(StudentAttendanceLog).where(StudentAttendanceLog.enrollment_id.in_(enrollments))
+    if class_section_id:
+        query = query.where(StudentAttendanceLog.enrollment_id.in_(
+            select(StudentAcademicEnrollment.id).where(StudentAcademicEnrollment.class_section_id == class_section_id)
+        ))
+    if start_date:
+        query = query.where(StudentAttendanceLog.attendance_date >= start_date)
+    if end_date:
+        query = query.where(StudentAttendanceLog.attendance_date <= end_date)
+    return (await db.execute(query.order_by(StudentAttendanceLog.attendance_date.desc()))).scalars().all()
+
+
+# =============================================================================
+# Grades & Report cards
+# =============================================================================
+
+@router.get("/exam-terms", response_model=List[ExamTermResponse])
+async def active_exam_terms(
+    academic_session_id: Optional[int] = None,
+    db: AsyncSession = Depends(get_async_db),
+    user: User = Depends(require_teacher),
+):
+    await _teacher_or_403(db, user)
+    query = select(ExamTerm)
+    if academic_session_id:
+        query = query.where(ExamTerm.academic_session_id == academic_session_id)
+    return (await db.execute(query.order_by(ExamTerm.id))).scalars().all()
+
+
+@router.get("/exam-schedules", response_model=List[dict])
+async def exam_schedules(
+    exam_term_id: Optional[int] = None,
+    class_section_id: Optional[int] = None,
+    db: AsyncSession = Depends(get_async_db),
+    user: User = Depends(require_teacher),
+):
+    teacher = await _teacher_or_403(db, user)
+    query = select(ExamSchedule)
+
+    if class_section_id:
+        query = query.where(
+            ExamSchedule.class_subject_id.in_(
+                select(ClassSubject.id).where(ClassSubject.class_section_id == class_section_id)
+            )
+        )
+    if exam_term_id:
+        query = query.where(ExamSchedule.exam_term_id == exam_term_id)
+
+    schedules = (await db.execute(query)).scalars().all()
+    result = []
+    for s in schedules:
+        cs = await db.get(ClassSubject, s.class_subject_id)
+        subject = await db.get(Subject, cs.subject_id) if cs else None
+        result.append({
+            "id": s.id,
+            "exam_term_id": s.exam_term_id,
+            "class_subject_id": s.class_subject_id,
+            "subject_name": subject.subject_name if subject else None,
+            "exam_date": s.exam_date,
+            "max_marks": float(s.max_marks),
+            "pass_marks": float(s.pass_marks),
+        })
+    return result
+
+
+def _letter_grade(percentage: float) -> str:
+    if percentage >= 90:
+        return "A+"
+    if percentage >= 80:
+        return "A"
+    if percentage >= 70:
+        return "B"
+    if percentage >= 60:
+        return "C"
+    if percentage >= 50:
+        return "D"
+    if percentage >= 33:
+        return "E"
+    return "F"
+
+
+@router.post("/grades", response_model=GradeResponse, status_code=201)
+async def submit_grade(
+    enrollment_id: int,
+    payload: GradeSubmit,
+    db: AsyncSession = Depends(get_async_db),
+    user: User = Depends(require_teacher),
+):
+    teacher = await _teacher_or_403(db, user)
+    enroll = await db.get(StudentAcademicEnrollment, enrollment_id)
+    if not enroll:
+        raise HTTPException(status_code=404, detail="Enrollment not found")
+    schedule = await db.get(ExamSchedule, payload.exam_schedule_id)
+    if not schedule:
+        raise HTTPException(status_code=404, detail="Exam schedule not found")
+
+    existing = await db.execute(
+        select(AcademicGrade).where(
+            AcademicGrade.enrollment_id == enrollment_id,
+            AcademicGrade.exam_schedule_id == payload.exam_schedule_id,
+        )
+    )
+    grade = existing.scalar_one_or_none()
+
+    max_marks = float(schedule.max_marks)
+    pct = (payload.marks_obtained / max_marks) * 100.0 if max_marks else 0.0
+    letter = _letter_grade(pct)
+
+    if grade:
+        grade.marks_obtained = payload.marks_obtained
+        grade.grade_letter = letter
+        grade.remarks = payload.remarks
+    else:
+        grade = AcademicGrade(
+            enrollment_id=enrollment_id,
+            exam_schedule_id=payload.exam_schedule_id,
+            marks_obtained=payload.marks_obtained,
+            grade_letter=letter,
+            remarks=payload.remarks,
+        )
+        db.add(grade)
+
+    await db.commit()
+    await db.refresh(grade)
+    return grade
+
+
+@router.get("/students/{enrollment_id}/report-card", response_model=ReportCardResponse)
+async def get_student_report_card(
+    enrollment_id: int,
+    db: AsyncSession = Depends(get_async_db),
+    user: User = Depends(require_teacher),
+):
+    await _teacher_or_403(db, user)
+    enroll = await db.get(StudentAcademicEnrollment, enrollment_id)
+    if not enroll:
+        raise HTTPException(status_code=404, detail="Enrollment not found")
+    student = await db.get(Student, enroll.student_id)
+    if not student:
+        raise HTTPException(status_code=404, detail="Student not found")
+
+    # Gather grades via exam schedules -> class subjects
+    grades = (
+        await db.execute(
+            select(AcademicGrade, ExamSchedule, ClassSubject, Subject)
+            .join(ExamSchedule, ExamSchedule.id == AcademicGrade.exam_schedule_id)
+            .join(ClassSubject, ClassSubject.id == ExamSchedule.class_subject_id)
+            .join(Subject, Subject.id == ClassSubject.subject_id)
+            .where(AcademicGrade.enrollment_id == enrollment_id)
+        )
+    ).all()
+
+    term_map = {}
+    total_obtained = 0.0
+    total_max = 0.0
+
+    for grade, schedule, csub, subject in grades:
+        term = await db.get(ExamTerm, schedule.exam_term_id)
+        term_key = term.term_name if term else f"Term {schedule.exam_term_id}"
+        max_marks = float(schedule.max_marks)
+        marks = float(grade.marks_obtained) if grade.marks_obtained is not None else None
+        pct = (marks / max_marks) * 100.0 if marks is not None and max_marks else None
+        subject_row = term_map.setdefault(term_key, [])
+        subject_row.append(
+            SubjectGradeDetail(
+                subject_name=subject.subject_name,
+                max_marks=max_marks,
+                pass_marks=float(schedule.pass_marks),
+                marks_obtained=marks,
+                percentage=round(pct, 2) if pct is not None else None,
+                grade_letter=grade.grade_letter,
+                status=("Passed" if pct is not None and pct >= 33 else "Failed") if pct is not None else "Not Evaluated",
+                remarks=grade.remarks,
+            )
+        )
+        if marks is not None:
+            total_obtained += marks
+            total_max += max_marks
+
+    terms = [TermReport(term_name=k, subjects=v) for k, v in term_map.items()]
+    overall = (total_obtained / total_max) * 100.0 if total_max else None
+    if overall is None:
+        standing = "No Assessment Recorded"
+    elif overall >= 85:
+        standing = "Excellent Performance"
+    elif overall >= 60:
+        standing = "Satisfactory Progress"
+    else:
+        standing = "Needs Improvement"
+
+    cs = await db.get(ClassSection, enroll.class_section_id)
+    class_row = await db.get(Class, cs.class_id) if cs else None
+    section_row = await db.get(Section, cs.section_id) if cs else None
+
+    return ReportCardResponse(
+        student_id=str(student.id),
+        student_name=f"{student.first_name} {student.last_name}",
+        enrollment_id=enrollment_id,
+        class_name=class_row.class_name if class_row else None,
+        section_name=section_row.section_name if section_row else None,
+        roll_number=enroll.roll_number,
+        term_reports=terms,
+        overall_percentage=round(overall, 2) if overall is not None else None,
+        academic_standing=standing,
+    )
+
+
+# =============================================================================
+# Teacher diaries
+# =============================================================================
+
+@router.post("/diary", response_model=TeacherDiaryResponse, status_code=201)
+async def commit_diary(
+    payload: TeacherDiarySubmit,
+    db: AsyncSession = Depends(get_async_db),
+    user: User = Depends(require_teacher),
+):
+    teacher = await _teacher_or_403(db, user)
+    diary = TeacherDiary(
+        teacher_id=str(teacher.id),
+        class_subject_id=payload.class_subject_id,
+        entry_date=payload.entry_date,
+        topics_covered=payload.topics_covered,
+        homework_assigned=payload.homework_assigned,
+        remarks=payload.remarks,
+    )
+    db.add(diary)
+    await db.commit()
+    await db.refresh(diary)
+    return diary
+
+
+@router.get("/diary/history", response_model=List[TeacherDiaryResponse])
+async def diary_history(
+    db: AsyncSession = Depends(get_async_db),
+    user: User = Depends(require_teacher),
+):
+    teacher = await _teacher_or_403(db, user)
+    query = select(TeacherDiary).where(TeacherDiary.teacher_id == str(teacher.id)).order_by(TeacherDiary.entry_date.desc())
+    return (await db.execute(query)).scalars().all()
+
+
+# =============================================================================
+# Performance logs
+# =============================================================================
+
+@router.post("/performance-logs", response_model=PerformanceLogResponse, status_code=201)
+async def create_performance_log(
+    payload: PerformanceLogCreate,
+    db: AsyncSession = Depends(get_async_db),
+    user: User = Depends(require_teacher),
+):
+    teacher = await _teacher_or_403(db, user)
+    enroll = await db.get(StudentAcademicEnrollment, payload.enrollment_id)
+    if not enroll:
+        raise HTTPException(status_code=404, detail="Enrollment not found")
+    log = StudentPerformanceLog(
+        enrollment_id=payload.enrollment_id,
+        evaluated_by_teacher_id=str(teacher.id),
+        evaluation_date=date.today(),
+        behavior_score=payload.behavior_score,
+        academic_progress_notes=payload.academic_progress_notes,
+    )
+    db.add(log)
+    await db.commit()
+    await db.refresh(log)
+    return log
+
+
+@router.get("/students/{enrollment_id}/performance-history", response_model=List[PerformanceLogResponse])
+async def performance_history(
+    enrollment_id: int,
+    db: AsyncSession = Depends(get_async_db),
+    user: User = Depends(require_teacher),
+):
+    await _teacher_or_403(db, user)
+    query = select(StudentPerformanceLog).where(StudentPerformanceLog.enrollment_id == enrollment_id).order_by(StudentPerformanceLog.evaluation_date.desc())
+    return (await db.execute(query)).scalars().all()

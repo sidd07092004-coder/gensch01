@@ -1,0 +1,138 @@
+from pydantic import BaseModel, EmailStr, Field
+from datetime import date, datetime
+from typing import List, Optional
+
+from app.models.user import GenderEnum, TeacherStatusEnum, RoleNameEnum
+
+
+class RoleOut(BaseModel):
+    id: int
+    role_name: str
+
+    class Config:
+        from_attributes = True
+
+
+class UserOut(BaseModel):
+    id: str
+    email: str
+    phone_number: Optional[str] = None
+    is_active: bool
+    roles: List[RoleOut] = []
+
+    class Config:
+        from_attributes = True
+
+
+class AdminCreate(BaseModel):
+    email: EmailStr
+    password: str = Field(..., min_length=6)
+    phone_number: Optional[str] = None
+    first_name: str
+    last_name: str
+    designation: Optional[str] = None
+
+
+class AdminResponse(BaseModel):
+    id: str
+    first_name: str
+    last_name: str
+    designation: Optional[str] = None
+    email: Optional[str] = None
+    phone_number: Optional[str] = None
+    is_active: bool
+
+    class Config:
+        from_attributes = True
+
+
+class TeacherCreate(BaseModel):
+    email: EmailStr
+    password: str = Field(..., min_length=6)
+    phone_number: Optional[str] = None
+    employee_code: str
+    first_name: str
+    last_name: str
+    gender: Optional[GenderEnum] = None
+    date_of_birth: date
+    joining_date: date
+    qualification: Optional[str] = None
+    base_salary: float = Field(0.0, ge=0)
+
+
+class TeacherUpdate(BaseModel):
+    phone_number: Optional[str] = None
+    first_name: Optional[str] = None
+    last_name: Optional[str] = None
+    gender: Optional[GenderEnum] = None
+    date_of_birth: Optional[date] = None
+    joining_date: Optional[date] = None
+    qualification: Optional[str] = None
+    base_salary: Optional[float] = Field(None, ge=0)
+    status: Optional[TeacherStatusEnum] = None
+
+
+class TeacherResponse(BaseModel):
+    id: str
+    employee_code: str
+    first_name: str
+    last_name: str
+    gender: Optional[str] = None
+    date_of_birth: date
+    joining_date: date
+    qualification: Optional[str] = None
+    base_salary: float
+    status: TeacherStatusEnum
+    unpaid_salary_balance: float
+    email: Optional[str] = None
+    phone_number: Optional[str] = None
+    is_active: bool
+
+    class Config:
+        from_attributes = True
+
+
+class StudentCreate(BaseModel):
+    first_name: str
+    last_name: str
+    date_of_birth: date
+    gender: GenderEnum
+    father_name: str
+    mother_name: str
+    guardian_phone: str
+    address: str
+    admission_date: date
+    email: Optional[EmailStr] = None
+    password: Optional[str] = Field(None, min_length=6)
+    phone_number: Optional[str] = None
+
+
+class StudentUpdate(BaseModel):
+    first_name: Optional[str] = None
+    last_name: Optional[str] = None
+    date_of_birth: Optional[date] = None
+    gender: Optional[GenderEnum] = None
+    father_name: Optional[str] = None
+    mother_name: Optional[str] = None
+    guardian_phone: Optional[str] = None
+    address: Optional[str] = None
+    email: Optional[EmailStr] = None
+    password: Optional[str] = Field(None, min_length=6)
+
+
+class StudentResponse(BaseModel):
+    id: str
+    admission_number: str
+    first_name: str
+    last_name: str
+    date_of_birth: date
+    gender: Optional[str] = None
+    father_name: str
+    mother_name: str
+    guardian_phone: str
+    address: str
+    admission_date: date
+    has_login: bool = False
+
+    class Config:
+        from_attributes = True
