@@ -11,7 +11,7 @@ build_and_deploy:
   stage: build-and-deploy
   image: docker:29.3.1
   only:
-    - reference
+    - main
   tags:
     - docker-EPS
   script:
