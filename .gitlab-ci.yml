@@ -11,6 +11,7 @@ build_and_deploy:
   stage: build-and-deploy
   image: docker:29.3.1
   only:
+    - main
     - reference
   tags:
     - docker-EPS
@@ -29,11 +30,14 @@ build_and_deploy:
         --name $CONTAINER_NAME \
         --restart unless-stopped \
         --network=host \
-        -v /home/aumble/generic_school_storage:/app/storage \
+        -v /home/aumble/ekdant_storage:/app/storage \
         -e DATABASE_URL="$REF_DATABASE_URL" \
         -e SECRET_KEY="$SECRET_KEY" \
         -e ALGORITHM="HS256" \
         -e ACCESS_TOKEN_EXPIRE_MINUTES="30" \
+        -e SEED_ADMIN_EMAIL="$SEED_ADMIN_EMAIL" \
+        -e SEED_ADMIN_PASSWORD="$SEED_ADMIN_PASSWORD" \
+        -e SEED_ADMIN_PHONE="$SEED_ADMIN_PHONE" \
         $IMAGE_NAME:latest
 
     - echo "Running database seed and schema creation..."

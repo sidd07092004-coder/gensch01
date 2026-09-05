@@ -566,13 +566,18 @@ async def update_student(student_id: str, payload: StudentUpdate, db: AsyncSessi
 
 @router.get("/teachers", response_model=List[TeacherResponse], dependencies=[Depends(require_permission("teacher:read"))])
 async def list_teachers(db: AsyncSession = Depends(get_async_db)):
-    result = await db.execute(select(Teacher).options(selectinload(Teacher.user)).order_by(Teacher.first_name))
+    result = await db.execute(
+        select(Teacher).options(selectinload(Teacher.user)).order_by(Teacher.first_name)
+    )
     return [_teacher_response(t, t.user) for t in result.scalars().all()]
 
 
 @router.get("/teachers/{teacher_id}", response_model=TeacherResponse, dependencies=[Depends(require_permission("teacher:read"))])
 async def get_teacher(teacher_id: str, db: AsyncSession = Depends(get_async_db)):
-    teacher = await db.get(Teacher, teacher_id)
+    result = await db.execute(
+        select(Teacher).options(selectinload(Teacher.user)).where(Teacher.id == teacher_id)
+    )
+    teacher = result.scalar_one_or_none()
     if not teacher:
         raise HTTPException(status_code=404, detail="Teacher not found")
     return _teacher_response(teacher, teacher.user)
@@ -580,20 +585,26 @@ async def get_teacher(teacher_id: str, db: AsyncSession = Depends(get_async_db))
 
 @router.post("/teachers/{teacher_id}", response_model=TeacherResponse, dependencies=[Depends(require_permission("teacher:write"))])
 async def update_teacher(teacher_id: str, payload: TeacherUpdate, db: AsyncSession = Depends(get_async_db)):
-    teacher = await db.get(Teacher, teacher_id)
+    result = await db.execute(
+        select(Teacher).options(selectinload(Teacher.user)).where(Teacher.id == teacher_id)
+    )
+    teacher = result.scalar_one_or_none()
     if not teacher:
         raise HTTPException(status_code=404, detail="Teacher not found")
+    
     data = payload.model_dump(exclude_unset=True)
-    if "base_salary" in data:
-        data["base_salary"] = data["base_salary"]
     if "gender" in data and data["gender"] is not None:
         data["gender"] = data["gender"].value
+
     for k, v in data.items():
         setattr(teacher, k, v)
-    await db.commit()
-    await db.refresh(teacher)
-    return _teacher_response(teacher, teacher.user)
 
+    await db.commit()
+    result = await db.execute(
+        select(Teacher).options(selectinload(Teacher.user)).where(Teacher.id == teacher_id)
+    )
+    teacher = result.scalar_one()
+    return _teacher_response(teacher, teacher.user)
 
 # =============================================================================
 # Enrollments
