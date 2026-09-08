@@ -96,6 +96,7 @@ from app.schemas.grade import (
     ExamScheduleCreate,
     ExamScheduleResponse,
     GradeResponse,
+    ExamScheduleUpdate,
 )
 from app.schemas.holiday import HolidayCreate, HolidayUpdate, HolidayResponse
 from app.schemas.notification import NoticeCreate, NoticeUpdate, NoticeResponse
@@ -731,6 +732,49 @@ async def list_exam_schedules(
         query = query.where(ExamSchedule.exam_term_id == exam_term_id)
     return (await db.execute(query.order_by(ExamSchedule.exam_date))).scalars().all()
 
+@router.put("/exam-schedules/{schedule_id}", response_model=ExamScheduleResponse, dependencies=[Depends(require_permission("exam:write"))])
+async def update_exam_schedule(
+    schedule_id: int, 
+    payload: ExamScheduleUpdate, 
+    db: AsyncSession = Depends(get_async_db)
+):
+    schedule = await db.get(ExamSchedule, schedule_id)
+    if not schedule:
+        raise HTTPException(status_code=404, detail="Exam schedule not found")
+
+    data = payload.model_dump(exclude_unset=True)
+
+    new_max_marks = data.get("max_marks", schedule.max_marks)
+    new_pass_marks = data.get("pass_marks", schedule.pass_marks)
+    if new_pass_marks > new_max_marks:
+        raise HTTPException(status_code=400, detail="pass_marks cannot exceed max_marks")
+
+    for k, v in data.items():
+        setattr(schedule, k, v)
+
+    await db.commit()
+    await db.refresh(schedule)
+    return schedule
+
+
+@router.delete("/exam-schedules/{schedule_id}", status_code=200, dependencies=[Depends(require_permission("exam:write"))])
+async def delete_exam_schedule(schedule_id: int, db: AsyncSession = Depends(get_async_db)):
+    schedule = await db.get(ExamSchedule, schedule_id)
+    if not schedule:
+        raise HTTPException(status_code=404, detail="Exam schedule not found")
+
+    grades = await db.execute(
+        select(AcademicGrade).where(AcademicGrade.exam_schedule_id == schedule_id)
+    )
+    if grades.scalars().first():
+        raise HTTPException(
+            status_code=400, 
+            detail="Grades recorded for this exam schedule; cannot delete"
+        )
+
+    await db.delete(schedule)
+    await db.commit()
+    return {"status": "success", "message": "Exam schedule deleted"}
 
 # =============================================================================
 # Holiday management
