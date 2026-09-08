@@ -63,6 +63,19 @@ class ExamScheduleResponse(BaseModel):
         from_attributes = True
 
 
+class ExamScheduleUpdate(BaseModel):
+    exam_date: Optional[date] = None
+    max_marks: Optional[float] = Field(None, gt=0)
+    pass_marks: Optional[float] = Field(None, ge=0)
+
+    @model_validator(mode="after")
+    def check_pass_marks(self):
+        if self.pass_marks is not None and self.max_marks is not None:
+            if self.pass_marks > self.max_marks:
+                raise ValueError("pass_marks cannot exceed max_marks")
+        return self
+
+
 # --- Grades ---
 
 class GradeSubmit(BaseModel):
