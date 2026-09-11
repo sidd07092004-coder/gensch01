@@ -28,6 +28,7 @@ class EnrollmentStatusEnum(str, enum.Enum):
     DETAINED = "DETAINED"
     PASSED_OUT = "PASSED_OUT"
     LEFT = "LEFT"
+    CANCELLED = "CANCELLED"
 
 
 class AcademicSession(Base):

@@ -1,12 +1,18 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+from pydantic import StringConstraints
+from typing import Annotated
 from datetime import date
 from typing import List, Optional
+from uuid import UUID as _UUID
 
 from app.models.academic import EnrollmentStatusEnum
 
+# Non-blank text: trims surrounding whitespace and rejects empty/whitespace-only strings.
+NonBlankStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
 
 class AcademicSessionCreate(BaseModel):
-    session_name: str
+    session_name: NonBlankStr = Field(..., max_length=120)
     start_date: date
     end_date: date
     is_current: bool = False
@@ -31,7 +37,7 @@ class AcademicSessionResponse(BaseModel):
 
 
 class ClassCreate(BaseModel):
-    class_name: str
+    class_name: NonBlankStr = Field(..., max_length=50)
 
 
 class ClassResponse(BaseModel):
@@ -43,7 +49,7 @@ class ClassResponse(BaseModel):
 
 
 class SectionCreate(BaseModel):
-    section_name: str
+    section_name: NonBlankStr = Field(..., max_length=10)
 
 
 class SectionResponse(BaseModel):
@@ -55,8 +61,8 @@ class SectionResponse(BaseModel):
 
 
 class SubjectCreate(BaseModel):
-    subject_code: str
-    subject_name: str
+    subject_code: NonBlankStr = Field(..., max_length=20)
+    subject_name: NonBlankStr = Field(..., max_length=100)
 
 
 class SubjectResponse(BaseModel):
@@ -105,6 +111,20 @@ class EnrollmentCreate(BaseModel):
     class_section_id: int
     roll_number: int
     enrollment_status: EnrollmentStatusEnum = EnrollmentStatusEnum.ACTIVE
+
+    @field_validator("student_id")
+    @classmethod
+    def _valid_student_uuid(cls, v: str) -> str:
+        try:
+            return str(_UUID(str(v)))
+        except (ValueError, AttributeError, TypeError):
+            raise ValueError("student_id must be a valid UUID")
+
+
+class EnrollmentUpdate(BaseModel):
+    class_section_id: Optional[int] = None
+    roll_number: Optional[int] = None
+    enrollment_status: Optional[EnrollmentStatusEnum] = None
 
 
 class EnrollmentResponse(BaseModel):

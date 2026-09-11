@@ -7,6 +7,7 @@ transport allocation, and role-targeted notices.  All endpoints are read-only
 and strictly scoped to the parent's own children.
 """
 from typing import List
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -102,10 +103,11 @@ async def my_children(
 
 @router.get("/child/{student_id}/profile")
 async def child_profile(
-    student_id: str,
+    student_id: UUID,
     db: AsyncSession = Depends(get_async_db),
     user: User = Depends(require_parent),
 ):
+    student_id = str(student_id)
     s = await _own_student(db, user, student_id)
     return {
         "student_id": str(s.id),
@@ -124,10 +126,11 @@ async def child_profile(
 
 @router.get("/child/{student_id}/attendance", response_model=dict)
 async def child_attendance(
-    student_id: str,
+    student_id: UUID,
     db: AsyncSession = Depends(get_async_db),
     user: User = Depends(require_parent),
 ):
+    student_id = str(student_id)
     s = await _own_student(db, user, student_id)
     enroll = await _latest_enrollment(db, s)
     if not enroll:
@@ -156,10 +159,11 @@ async def child_attendance(
 
 @router.get("/child/{student_id}/report-card", response_model=dict)
 async def child_report_card(
-    student_id: str,
+    student_id: UUID,
     db: AsyncSession = Depends(get_async_db),
     user: User = Depends(require_parent),
 ):
+    student_id = str(student_id)
     s = await _own_student(db, user, student_id)
     enroll = await _latest_enrollment(db, s)
     if not enroll:
@@ -213,10 +217,11 @@ async def child_report_card(
 
 @router.get("/child/{student_id}/fees", response_model=List[dict])
 async def child_fees(
-    student_id: str,
+    student_id: UUID,
     db: AsyncSession = Depends(get_async_db),
     user: User = Depends(require_parent),
 ):
+    student_id = str(student_id)
     s = await _own_student(db, user, student_id)
     enrollments = (
         await db.execute(
@@ -250,10 +255,11 @@ async def child_fees(
 
 @router.get("/child/{student_id}/timetable", response_model=List[dict])
 async def child_timetable(
-    student_id: str,
+    student_id: UUID,
     db: AsyncSession = Depends(get_async_db),
     user: User = Depends(require_parent),
 ):
+    student_id = str(student_id)
     s = await _own_student(db, user, student_id)
     enroll = await _latest_enrollment(db, s)
     if not enroll:
@@ -286,10 +292,11 @@ async def child_timetable(
 
 @router.get("/child/{student_id}/transport", response_model=dict)
 async def child_transport(
-    student_id: str,
+    student_id: UUID,
     db: AsyncSession = Depends(get_async_db),
     user: User = Depends(require_parent),
 ):
+    student_id = str(student_id)
     s = await _own_student(db, user, student_id)
     alloc = (
         await db.execute(
@@ -315,10 +322,11 @@ async def child_transport(
 
 @router.get("/child/{student_id}/notices", response_model=List[dict])
 async def child_notices(
-    student_id: str,
+    student_id: UUID,
     db: AsyncSession = Depends(get_async_db),
     user: User = Depends(require_parent),
 ):
+    student_id = str(student_id)
     # A parent sees notices targeted at PARENT roles and universal (ALL) notices.
     await _own_student(db, user, student_id)
     notices = (

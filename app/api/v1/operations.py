@@ -4,13 +4,16 @@ All endpoints are permission-gated (see app/api/dependencies.require_permission)
 so the super admin can grant e.g. only `transport:write` to a transport staff role.
 """
 from datetime import date
-from typing import List, Optional
+from typing import Annotated, List, Optional
+from uuid import UUID as _UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, update
 from sqlalchemy.orm import selectinload
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints, field_validator
+
+NonBlankStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 from config.database import get_async_db
 from app.api.dependencies import require_any_staff, require_permission
@@ -38,11 +41,21 @@ router = APIRouter(
 )
 
 
+def _normalize_uuid_field(value: Optional[str]) -> Optional[str]:
+    """Validate optional UUID-typed string fields (raises a friendly 422)."""
+    if value is None or value == "":
+        return value
+    try:
+        return str(_UUID(str(value)))
+    except (ValueError, AttributeError, TypeError):
+        raise ValueError("must be a valid UUID")
+
+
 # ---------------------------------------------------------------------------
 # Schemas
 # ---------------------------------------------------------------------------
 class BusRouteCreate(BaseModel):
-    route_name: str = Field(..., min_length=2, max_length=100)
+    route_name: NonBlankStr = Field(..., min_length=2, max_length=100)
     vehicle_number: Optional[str] = None
     driver_name: Optional[str] = None
     driver_phone: Optional[str] = None
@@ -59,7 +72,7 @@ class BusRouteUpdate(BaseModel):
 
 class BusStopCreate(BaseModel):
     route_id: int
-    stop_name: str
+    stop_name: NonBlankStr = Field(..., max_length=100)
     sequence: int = 1
 
 
@@ -69,9 +82,14 @@ class TransportAllocationCreate(BaseModel):
     route_id: int
     stop_id: Optional[int] = None
 
+    @field_validator("student_id")
+    @classmethod
+    def _valid_student_uuid(cls, v: str) -> str:
+        return _normalize_uuid_field(v)
+
 
 class LibraryBookCreate(BaseModel):
-    title: str = Field(..., min_length=1)
+    title: NonBlankStr = Field(..., max_length=200)
     author: Optional[str] = None
     isbn: Optional[str] = None
     publisher: Optional[str] = None
@@ -87,6 +105,11 @@ class LibraryIssueCreate(BaseModel):
     due_date: date
     issue_date: date
 
+    @field_validator("student_id", "teacher_id")
+    @classmethod
+    def _valid_borrower_uuid(cls, v: Optional[str]) -> Optional[str]:
+        return _normalize_uuid_field(v)
+
 
 class IssueReturnRequest(BaseModel):
     return_date: date
@@ -95,12 +118,17 @@ class IssueReturnRequest(BaseModel):
 
 class TimetableSlotCreate(BaseModel):
     class_section_id: int
-    day_of_week: int
-    period_number: int
+    day_of_week: int = Field(..., ge=1, le=6, description="1=Monday ... 6=Saturday")
+    period_number: int = Field(..., ge=1, description="Period must be positive")
     start_time: Optional[str] = None
     end_time: Optional[str] = None
     class_subject_id: Optional[int] = None
     teacher_id: Optional[str] = None
+
+    @field_validator("teacher_id")
+    @classmethod
+    def _valid_teacher_uuid(cls, v: Optional[str]) -> Optional[str]:
+        return _normalize_uuid_field(v)
 
 
 class LeaveCreate(BaseModel):
@@ -110,6 +138,11 @@ class LeaveCreate(BaseModel):
     end_date: date
     reason: Optional[str] = None
     status: str = "PENDING"
+
+    @field_validator("teacher_id")
+    @classmethod
+    def _valid_teacher_uuid(cls, v: str) -> str:
+        return _normalize_uuid_field(v)
 
 
 class LeaveReview(BaseModel):
@@ -247,6 +280,10 @@ async def allocate_transport(payload: TransportAllocationCreate, db: AsyncSessio
         raise HTTPException(404, "Student not found")
     if not await db.get(BusRoute, payload.route_id):
         raise HTTPException(404, "Route not found")
+    if not await db.get(AcademicSession, payload.academic_session_id):
+        raise HTTPException(404, "Academic session not found")
+    if payload.stop_id is not None and not await db.get(BusStop, payload.stop_id):
+        raise HTTPException(404, "Stop not found")
     alloc = StudentTransportAllocation(**payload.model_dump())
     db.add(alloc)
     await db.commit()
@@ -481,6 +518,8 @@ async def list_departments(db: AsyncSession = Depends(get_async_db)):
 async def apply_leave(payload: LeaveCreate, db: AsyncSession = Depends(get_async_db)):
     if not await db.get(Teacher, payload.teacher_id):
         raise HTTPException(404, "Teacher not found")
+    if payload.end_date < payload.start_date:
+        raise HTTPException(400, "end_date must be on or after start_date")
     leave = StaffLeave(**payload.model_dump())
     db.add(leave)
     await db.commit()

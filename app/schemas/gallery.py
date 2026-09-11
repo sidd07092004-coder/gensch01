@@ -1,12 +1,14 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, StringConstraints
 from datetime import datetime
-from typing import List, Optional
+from typing import Annotated, List, Optional
 
 from app.models.gallery import MediaTypeEnum
 
+NonBlankStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
 
 class AlbumCreate(BaseModel):
-    title: str
+    title: NonBlankStr = Field(..., max_length=200)
     description: Optional[str] = None
 
 
