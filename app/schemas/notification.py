@@ -1,13 +1,15 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, StringConstraints
 from datetime import datetime
-from typing import Optional
+from typing import Annotated, Optional
 
 from app.models.notification import NoticeTargetEnum
 
+NonBlankStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
 
 class NoticeCreate(BaseModel):
-    title: str
-    content: str
+    title: NonBlankStr = Field(..., max_length=200)
+    content: NonBlankStr
     target_role: Optional[NoticeTargetEnum] = NoticeTargetEnum.ALL
 
 

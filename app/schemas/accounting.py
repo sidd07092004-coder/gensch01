@@ -1,6 +1,7 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from typing import Optional, List
 from datetime import date
+from uuid import UUID as _UUID
 
 from app.models.accounting import (
     FeeStatusEnum,

@@ -3,6 +3,7 @@ import uuid
 import shutil
 from datetime import date, datetime, timedelta
 from typing import List, Optional
+from uuid import UUID
 
 from fastapi import (
     APIRouter,
@@ -87,6 +88,7 @@ from app.schemas.academic import (
     ClassSubjectCreate,
     ClassSubjectResponse,
     EnrollmentCreate,
+    EnrollmentUpdate,
     EnrollmentResponse,
 )
 from app.schemas.grade import (
@@ -317,6 +319,10 @@ async def onboard_admin(payload: AdminCreate, db: AsyncSession = Depends(get_asy
     email_exists = await db.execute(select(User).where(User.email == payload.email))
     if email_exists.scalar_one_or_none():
         raise HTTPException(status_code=400, detail="Email already registered")
+    if payload.phone_number:
+        phone_exists = await db.execute(select(User).where(User.phone_number == payload.phone_number))
+        if phone_exists.scalar_one_or_none():
+            raise HTTPException(status_code=400, detail="Phone number already registered")
 
     user = User(
         email=payload.email,
@@ -355,6 +361,10 @@ async def onboard_teacher(payload: TeacherCreate, db: AsyncSession = Depends(get
     emp_exists = await db.execute(select(Teacher).where(Teacher.employee_code == payload.employee_code))
     if emp_exists.scalar_one_or_none():
         raise HTTPException(status_code=400, detail="Employee code already in use")
+    if payload.phone_number:
+        phone_exists = await db.execute(select(User).where(User.phone_number == payload.phone_number))
+        if phone_exists.scalar_one_or_none():
+            raise HTTPException(status_code=400, detail="Phone number already registered")
 
     user = User(
         email=payload.email,
@@ -423,6 +433,16 @@ async def onboard_student(
     db: AsyncSession = Depends(get_async_db),
 ):
     admission_number = f"EPS-{date.today().year}-{uuid.uuid4().hex[:6].upper()}"
+
+    # Form payloads bypass Pydantic enums — validate gender explicitly.
+    gender = gender.strip() if isinstance(gender, str) else gender
+    valid_genders = {g.value for g in GenderEnum}
+    if gender not in valid_genders:
+        raise HTTPException(
+            status_code=422,
+            detail=f"gender must be one of {sorted(valid_genders)}",
+        )
+
     student = Student(
         admission_number=admission_number,
         first_name=first_name,
@@ -458,6 +478,34 @@ async def onboard_student(
 
     # Optionally enroll immediately
     if class_section_id and roll_number is not None:
+        target_cs = await db.get(ClassSection, class_section_id)
+        if target_cs:
+            # Session-level duplicate check
+            session_dup = (await db.execute(
+                select(StudentAcademicEnrollment)
+                .join(ClassSection, ClassSection.id == StudentAcademicEnrollment.class_section_id)
+                .where(
+                    StudentAcademicEnrollment.student_id == str(student.id),
+                    StudentAcademicEnrollment.enrollment_status == EnrollmentStatusEnum.ACTIVE.value,
+                    ClassSection.academic_session_id == target_cs.academic_session_id,
+                )
+            )).scalar_one_or_none()
+            if session_dup:
+                raise HTTPException(status_code=400, detail="Student already has an active enrollment in this academic session")
+
+            # Roll-number uniqueness within the class section
+            dup_roll = (await db.execute(
+                select(StudentAcademicEnrollment).where(
+                    StudentAcademicEnrollment.class_section_id == class_section_id,
+                    StudentAcademicEnrollment.roll_number == roll_number,
+                )
+            )).scalar_one_or_none()
+            if dup_roll:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Roll number {roll_number} already taken in this class section",
+                )
+
         enrollment = StudentAcademicEnrollment(
             student_id=str(student.id),
             class_section_id=class_section_id,
@@ -507,7 +555,8 @@ async def list_students(db: AsyncSession = Depends(get_async_db)):
 
 
 @router.get("/students/{student_id}", response_model=StudentResponse, dependencies=[Depends(require_permission("student:read"))])
-async def get_student(student_id: str, db: AsyncSession = Depends(get_async_db)):
+async def get_student(student_id: UUID, db: AsyncSession = Depends(get_async_db)):
+    student_id = str(student_id)
     student = await db.get(Student, student_id)
     if not student:
         raise HTTPException(status_code=404, detail="Student not found")
@@ -528,7 +577,8 @@ async def get_student(student_id: str, db: AsyncSession = Depends(get_async_db))
 
 
 @router.post("/students/{student_id}", response_model=StudentResponse, dependencies=[Depends(require_permission("student:write"))])
-async def update_student(student_id: str, payload: StudentUpdate, db: AsyncSession = Depends(get_async_db)):
+async def update_student(student_id: UUID, payload: StudentUpdate, db: AsyncSession = Depends(get_async_db)):
+    student_id = str(student_id)
     student = await db.get(Student, student_id)
     if not student:
         raise HTTPException(status_code=404, detail="Student not found")
@@ -574,7 +624,8 @@ async def list_teachers(db: AsyncSession = Depends(get_async_db)):
 
 
 @router.get("/teachers/{teacher_id}", response_model=TeacherResponse, dependencies=[Depends(require_permission("teacher:read"))])
-async def get_teacher(teacher_id: str, db: AsyncSession = Depends(get_async_db)):
+async def get_teacher(teacher_id: UUID, db: AsyncSession = Depends(get_async_db)):
+    teacher_id = str(teacher_id)
     result = await db.execute(
         select(Teacher).options(selectinload(Teacher.user)).where(Teacher.id == teacher_id)
     )
@@ -585,7 +636,8 @@ async def get_teacher(teacher_id: str, db: AsyncSession = Depends(get_async_db))
 
 
 @router.post("/teachers/{teacher_id}", response_model=TeacherResponse, dependencies=[Depends(require_permission("teacher:write"))])
-async def update_teacher(teacher_id: str, payload: TeacherUpdate, db: AsyncSession = Depends(get_async_db)):
+async def update_teacher(teacher_id: UUID, payload: TeacherUpdate, db: AsyncSession = Depends(get_async_db)):
+    teacher_id = str(teacher_id)
     result = await db.execute(
         select(Teacher).options(selectinload(Teacher.user)).where(Teacher.id == teacher_id)
     )
@@ -615,7 +667,8 @@ async def update_teacher(teacher_id: str, payload: TeacherUpdate, db: AsyncSessi
 async def enroll_student(payload: EnrollmentCreate, db: AsyncSession = Depends(get_async_db)):
     if not await db.get(Student, payload.student_id):
         raise HTTPException(status_code=404, detail="Student not found")
-    if not await db.get(ClassSection, payload.class_section_id):
+    target_cs = await db.get(ClassSection, payload.class_section_id)
+    if not target_cs:
         raise HTTPException(status_code=404, detail="Class section not found")
     dup = await db.execute(
         select(StudentAcademicEnrollment).where(
@@ -625,6 +678,33 @@ async def enroll_student(payload: EnrollmentCreate, db: AsyncSession = Depends(g
     )
     if dup.scalar_one_or_none():
         raise HTTPException(status_code=400, detail="Student already enrolled in this class section")
+
+    # Session-level duplicate: is this student already ACTIVE in same academic session?
+    session_dup = (await db.execute(
+        select(StudentAcademicEnrollment)
+        .join(ClassSection, ClassSection.id == StudentAcademicEnrollment.class_section_id)
+        .where(
+            StudentAcademicEnrollment.student_id == payload.student_id,
+            StudentAcademicEnrollment.enrollment_status == EnrollmentStatusEnum.ACTIVE.value,
+            ClassSection.academic_session_id == target_cs.academic_session_id,
+        )
+    )).scalar_one_or_none()
+    if session_dup:
+        raise HTTPException(status_code=400, detail="Student already has an active enrollment in this academic session")
+
+    # Roll-number uniqueness within the target class section
+    dup_roll = (await db.execute(
+        select(StudentAcademicEnrollment).where(
+            StudentAcademicEnrollment.class_section_id == payload.class_section_id,
+            StudentAcademicEnrollment.roll_number == payload.roll_number,
+        )
+    )).scalar_one_or_none()
+    if dup_roll:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Roll number {payload.roll_number} already taken in this class section",
+        )
+
     enroll = StudentAcademicEnrollment(**payload.model_dump())
     db.add(enroll)
     await db.commit()
@@ -644,6 +724,69 @@ async def list_enrollments(
     if student_id:
         query = query.where(StudentAcademicEnrollment.student_id == student_id)
     return (await db.execute(query.order_by(StudentAcademicEnrollment.roll_number))).scalars().all()
+
+
+@router.put("/enrollments/{enrollment_id}", response_model=EnrollmentResponse, dependencies=[Depends(require_permission("student:write"))])
+async def update_enrollment(enrollment_id: int, payload: EnrollmentUpdate, db: AsyncSession = Depends(get_async_db)):
+    enrollment = await db.get(StudentAcademicEnrollment, enrollment_id)
+    if not enrollment:
+        raise HTTPException(status_code=404, detail="Enrollment not found")
+
+    data = payload.model_dump(exclude_unset=True)
+
+    # If changing class_section, validate and check session-level duplicate
+    if "class_section_id" in data and data["class_section_id"] != enrollment.class_section_id:
+        new_cs = await db.get(ClassSection, data["class_section_id"])
+        if not new_cs:
+            raise HTTPException(status_code=404, detail="Target class section not found")
+
+        # Check session-level duplicate: is this student already ACTIVE in same academic session?
+        existing = (await db.execute(
+            select(StudentAcademicEnrollment)
+            .join(ClassSection, ClassSection.id == StudentAcademicEnrollment.class_section_id)
+            .where(
+                StudentAcademicEnrollment.student_id == enrollment.student_id,
+                StudentAcademicEnrollment.enrollment_status == EnrollmentStatusEnum.ACTIVE.value,
+                ClassSection.academic_session_id == new_cs.academic_session_id,
+                StudentAcademicEnrollment.id != enrollment_id,
+            )
+        )).scalar_one_or_none()
+        if existing:
+            raise HTTPException(status_code=400, detail="Student already has an active enrollment in this academic session")
+
+    # If changing roll_number, check uniqueness in the target section
+    if "roll_number" in data:
+        target_section = data.get("class_section_id", enrollment.class_section_id)
+        dup_roll = (await db.execute(
+            select(StudentAcademicEnrollment).where(
+                StudentAcademicEnrollment.class_section_id == target_section,
+                StudentAcademicEnrollment.roll_number == data["roll_number"],
+                StudentAcademicEnrollment.id != enrollment_id,
+            )
+        )).scalar_one_or_none()
+        if dup_roll:
+            raise HTTPException(status_code=400, detail=f"Roll number {data['roll_number']} already taken in this class section")
+
+    # If changing enrollment_status, convert enum to string value
+    if "enrollment_status" in data and data["enrollment_status"] is not None:
+        data["enrollment_status"] = data["enrollment_status"].value
+
+    for k, v in data.items():
+        setattr(enrollment, k, v)
+    await db.commit()
+    await db.refresh(enrollment)
+    return enrollment
+
+
+@router.delete("/enrollments/{enrollment_id}", response_model=EnrollmentResponse, dependencies=[Depends(require_permission("student:write"))])
+async def soft_delete_enrollment(enrollment_id: int, db: AsyncSession = Depends(get_async_db)):
+    enrollment = await db.get(StudentAcademicEnrollment, enrollment_id)
+    if not enrollment:
+        raise HTTPException(status_code=404, detail="Enrollment not found")
+    enrollment.enrollment_status = EnrollmentStatusEnum.CANCELLED.value
+    await db.commit()
+    await db.refresh(enrollment)
+    return enrollment
 
 
 # =============================================================================
@@ -876,6 +1019,16 @@ async def update_notice(notice_id: int, payload: NoticeUpdate, db: AsyncSession 
     return notice
 
 
+@router.delete("/notices/{notice_id}", status_code=200, dependencies=[Depends(require_permission("notice:write"))])
+async def delete_notice(notice_id: int, db: AsyncSession = Depends(get_async_db)):
+    notice = await db.get(SystemNotice, notice_id)
+    if not notice:
+        raise HTTPException(status_code=404, detail="Notice not found")
+    await db.delete(notice)
+    await db.commit()
+    return {"status": "success", "message": "Notice deleted"}
+
+
 # =============================================================================
 # Fee structure
 # =============================================================================
@@ -936,17 +1089,27 @@ async def update_fee_structure(structure_id: int, payload: FeeStructureUpdate, d
     )
 
 
+@router.delete("/fee-structures/{structure_id}", status_code=200, dependencies=[Depends(require_permission("fee:write"))])
+async def delete_fee_structure(structure_id: int, db: AsyncSession = Depends(get_async_db)):
+    fs = await db.get(StudentFeeStructure, structure_id)
+    if not fs:
+        raise HTTPException(status_code=404, detail="Fee structure not found")
+    await db.delete(fs)
+    await db.commit()
+    return {"status": "success", "message": "Fee structure deleted"}
+
+
 # =============================================================================
 # Fee dashboard & collection
 # =============================================================================
 
 @router.get("/fees/status-dashboard", response_model=List[MonthlyFeeStatusResponse], dependencies=[Depends(require_permission("fee:read"))])
 async def fee_status_dashboard(
-    month_year: Optional[str] = None,
+    month_year: Optional[str] = Query(None, description="YYYY-MM or YYYY-MM-DD"),
     class_section_id: Optional[int] = None,
     db: AsyncSession = Depends(get_async_db),
 ):
-    target_month = date.fromisoformat(month_year) if month_year else date.today().replace(day=1)
+    target_month = _parse_month_query(month_year) if month_year else date.today().replace(day=1)
     query = (
         select(StudentMonthlyFeeStatus, StudentAcademicEnrollment, Student)
         .join(StudentAcademicEnrollment, StudentAcademicEnrollment.id == StudentMonthlyFeeStatus.enrollment_id)
@@ -981,12 +1144,13 @@ async def fee_status_dashboard(
 
 @router.put("/students/{student_id}/collect-fee", status_code=200, dependencies=[Depends(require_permission("fee:write"))])
 async def collect_student_fee(
-    student_id: str,
+    student_id: UUID,
     payload: FeePaymentRequest,
     db: AsyncSession = Depends(get_async_db),
     month: Optional[str] = Query(None, description="YYYY-MM or 'YYYY-MM-DD'"),
     collector: User = Depends(get_current_user),
 ):
+    student_id = str(student_id)
     target_month = _parse_month_query(month) if month else date.today().replace(day=1)
     enroll_query = (
         select(StudentAcademicEnrollment)
@@ -1006,7 +1170,38 @@ async def collect_student_fee(
     )
     fee = (await db.execute(fee_query)).scalar_one_or_none()
     if not fee:
-        raise HTTPException(status_code=404, detail=f"No fee record for month {target_month}")
+        # No pre-generated fee record for this month — charge on the fly based
+        # on the class-section fee structure (same logic as the monthly cron).
+        structure_query = select(StudentFeeStructure).where(
+            StudentFeeStructure.class_section_id == enrollment.class_section_id
+        )
+        structure = (await db.execute(structure_query)).scalar_one_or_none()
+        if not structure:
+            raise HTTPException(
+                status_code=404,
+                detail=f"No fee record for month {target_month} and no fee structure "
+                       f"configured for this class section. Define a fee structure "
+                       f"first or run monthly fee generation.",
+            )
+        total_due = sum(
+            float(x or 0)
+            for x in (structure.tuition_fee, structure.development_fee, structure.other_charges)
+        )
+        if total_due <= 0:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Fee structure for this class section totals {total_due:.2f}. "
+                       f"Nothing can be collected.",
+            )
+        fee = StudentMonthlyFeeStatus(
+            enrollment_id=enrollment.id,
+            month_year=target_month,
+            total_due=total_due,
+            total_paid=0.0,
+            status=FeeStatusEnum.UNPAID.value,
+        )
+        db.add(fee)
+        await db.flush()
 
     if FeeStatusEnum(fee.status) == FeeStatusEnum.PAID:
         raise HTTPException(status_code=400, detail="Fees already PAID for this month")
@@ -1275,13 +1470,15 @@ async def record_salary_adjustment(payload: SalaryAdjustmentRequest, db: AsyncSe
 
 
 @router.get("/payroll/history/{teacher_id}", response_model=List[SalaryHistoryResponse], dependencies=[Depends(require_permission("payroll:read"))])
-async def payroll_history(teacher_id: str, db: AsyncSession = Depends(get_async_db)):
+async def payroll_history(teacher_id: UUID, db: AsyncSession = Depends(get_async_db)):
+    teacher_id = str(teacher_id)
     query = select(SalaryHistory).where(SalaryHistory.teacher_id == teacher_id).order_by(SalaryHistory.pay_period_end.desc())
     return (await db.execute(query)).scalars().all()
 
 
 @router.get("/payroll/ledger/{teacher_id}", response_model=List[SalaryLedgerEntryResponse], dependencies=[Depends(require_permission("payroll:read"))])
-async def salary_ledger(teacher_id: str, db: AsyncSession = Depends(get_async_db)):
+async def salary_ledger(teacher_id: UUID, db: AsyncSession = Depends(get_async_db)):
+    teacher_id = str(teacher_id)
     query = select(TeacherSalaryLedger).where(TeacherSalaryLedger.teacher_id == teacher_id).order_by(TeacherSalaryLedger.transaction_date.desc())
     return (await db.execute(query)).scalars().all()
 
@@ -1329,7 +1526,8 @@ _APP_TRANSITIONS = {
 
 
 @router.patch("/applications/{app_id}/review", response_model=StudentApplicationResponse, dependencies=[Depends(require_permission("admission:review"))])
-async def review_application(app_id: str, payload: ApplicationReviewRequest, db: AsyncSession = Depends(get_async_db)):
+async def review_application(app_id: UUID, payload: ApplicationReviewRequest, db: AsyncSession = Depends(get_async_db)):
+    app_id = str(app_id)
     app = await db.get(StudentApplication, app_id)
     if not app:
         raise HTTPException(status_code=404, detail="Application not found")
@@ -1353,13 +1551,14 @@ async def review_application(app_id: str, payload: ApplicationReviewRequest, db:
 
 @router.post("/applications/{app_id}/enroll", response_model=StudentApplicationResponse, status_code=201,
              dependencies=[Depends(require_permission("admission:review"))])
-async def enroll_application(app_id: str, payload: ApplicationEnrollRequest, db: AsyncSession = Depends(get_async_db)):
+async def enroll_application(app_id: UUID, payload: ApplicationEnrollRequest, db: AsyncSession = Depends(get_async_db)):
     """Turn an ACCEPTED application into a real Student + ACTIVE enrollment.
 
     Creates the Student record (reusing application-provided personal data),
     creates an ACTIVE StudentAcademicEnrollment in the requested class_section,
     links the student back to the application, and marks it ENROLLED.
     """
+    app_id = str(app_id)
     app = await db.get(StudentApplication, app_id)
     if not app:
         raise HTTPException(status_code=404, detail="Application not found")
@@ -1387,6 +1586,25 @@ async def enroll_application(app_id: str, payload: ApplicationEnrollRequest, db:
             status_code=400,
             detail=f"Application is for class id {app.applied_class_id} but class_section has class id {class_section.class_id}",
         )
+
+    # Session-level duplicate: if this application already produced a student
+    # (admitted_student_id set), ensure that student is not ACTIVE elsewhere
+    # in the same academic session.
+    if app.admitted_student_id:
+        session_dup = (await db.execute(
+            select(StudentAcademicEnrollment)
+            .join(ClassSection, ClassSection.id == StudentAcademicEnrollment.class_section_id)
+            .where(
+                StudentAcademicEnrollment.student_id == app.admitted_student_id,
+                StudentAcademicEnrollment.enrollment_status == EnrollmentStatusEnum.ACTIVE.value,
+                ClassSection.academic_session_id == payload.academic_session_id,
+            )
+        )).scalar_one_or_none()
+        if session_dup:
+            raise HTTPException(
+                status_code=400,
+                detail="Admitted student already has an active enrollment in this academic session",
+            )
 
     # Optional: create a login user so the new student/parent can sign in
     user = None
@@ -1448,14 +1666,25 @@ async def enroll_application(app_id: str, payload: ApplicationEnrollRequest, db:
 
 @router.post("/teachers/{teacher_id}/assign-class", status_code=201, dependencies=[Depends(require_permission("teacher:write"))])
 async def assign_class_to_teacher(
-    teacher_id: str,
+    teacher_id: UUID,
     class_section_id: int = Form(...),
     db: AsyncSession = Depends(get_async_db),
 ):
+    teacher_id = str(teacher_id)
     if not await db.get(Teacher, teacher_id):
         raise HTTPException(status_code=404, detail="Teacher not found")
     if not await db.get(ClassSection, class_section_id):
         raise HTTPException(status_code=404, detail="Class section not found")
+    existing = (await db.execute(
+        select(TeacherClassAssignment)
+        .where(TeacherClassAssignment.class_section_id == class_section_id)
+    )).scalar_one_or_none()
+    if existing:
+        raise HTTPException(
+            status_code=400,
+            detail="Class section already has a primary class teacher assigned. "
+                   "A class section accepts a single primary teacher.",
+        )
     assignment = TeacherClassAssignment(teacher_id=teacher_id, class_section_id=class_section_id)
     db.add(assignment)
     await db.commit()
@@ -1464,10 +1693,11 @@ async def assign_class_to_teacher(
 
 @router.post("/teachers/{teacher_id}/assign-subject", status_code=201, dependencies=[Depends(require_permission("teacher:write"))])
 async def assign_subject_to_teacher(
-    teacher_id: str,
+    teacher_id: UUID,
     class_subject_id: int = Form(...),
     db: AsyncSession = Depends(get_async_db),
 ):
+    teacher_id = str(teacher_id)
     if not await db.get(Teacher, teacher_id):
         raise HTTPException(status_code=404, detail="Teacher not found")
     if not await db.get(ClassSubject, class_subject_id):

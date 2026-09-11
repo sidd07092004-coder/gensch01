@@ -5,12 +5,14 @@ endpoint permissions, and assign those roles to users. This is what powers the
 "fee management admin gets only fee endpoints" use-case.
 """
 from typing import List, Optional
+import uuid as _uuid
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, delete
 from sqlalchemy.orm import selectinload
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from config.database import get_async_db
 from config.security import hash_password
@@ -18,6 +20,14 @@ from app.api.dependencies import require_admin, get_current_user
 from app.models.user import User, Role, RolePermission, UserRole, Permission, RoleNameEnum
 from app.models.enrolment import StudentParentLink
 from app.models.user import Student
+
+
+def _normalize_uuid(value: str) -> str:
+    """Validate that a string is a well-formed UUID and return it normalized."""
+    try:
+        return str(_uuid.UUID(str(value)))
+    except (ValueError, AttributeError, TypeError):
+        raise ValueError("must be a valid UUID")
 
 router = APIRouter(
     prefix="/admin/access",
@@ -84,6 +94,11 @@ class ParentLinkCreate(BaseModel):
     parent_user_id: str
     student_id: str
     relationship_type: str = "PARENT"
+
+    @field_validator("parent_user_id", "student_id")
+    @classmethod
+    def _validate_uuid_field(cls, v: str) -> str:
+        return _normalize_uuid(v)
 
 
 class ParentLinkOut(BaseModel):
@@ -196,7 +211,8 @@ async def list_users_with_roles(db: AsyncSession = Depends(get_async_db)):
 
 
 @router.get("/users/{user_id}", response_model=UserAccessOut)
-async def get_user_access(user_id: str, db: AsyncSession = Depends(get_async_db)):
+async def get_user_access(user_id: UUID, db: AsyncSession = Depends(get_async_db)):
+    user_id = str(user_id)
     user = (
         await db.execute(
             select(User)
@@ -245,23 +261,38 @@ async def create_user_with_roles(payload: UserAccessCreate, db: AsyncSession = D
 
 
 @router.post("/users/{user_id}/roles", status_code=200)
-async def assign_roles(user_id: str, payload: AssignRoleRequest, db: AsyncSession = Depends(get_async_db)):
+async def assign_roles(user_id: UUID, payload: AssignRoleRequest, db: AsyncSession = Depends(get_async_db)):
+    user_id = str(user_id)
     user = (
         await db.execute(select(User).options(selectinload(User.roles)).where(User.id == user_id))
     ).scalars().one_or_none()
     if not user:
         raise HTTPException(404, "User not found")
 
-    roles = (await db.execute(select(Role).where(Role.id.in_(payload.role_ids)))).scalars().all()
-    for role in roles:
-        if role not in user.roles:
-            user.roles.append(role)
+    unique_role_ids = list(dict.fromkeys(payload.role_ids))
+    if unique_role_ids:
+        roles = (await db.execute(select(Role).where(Role.id.in_(unique_role_ids)))).scalars().all()
+        if len(roles) < len(unique_role_ids):
+            raise HTTPException(400, "One or more role_ids are invalid")
+        for role in roles:
+            if role not in user.roles:
+                user.roles.append(role)
     await db.commit()
-    return (await db.execute(select(User).where(User.id == user_id).options(selectinload(User.roles).selectinload(Role.permissions)))).scalars().one()
+
+    # NOTE: returning a plain dict (not the raw ORM `User`) on purpose — the
+    # `user.roles ↔ role.users` back-reference cycles make FastAPI's
+    # jsonable_encoder recurse infinitely (500 RecursionError) if the model
+    # object itself is returned.
+    return {
+        "status": "success",
+        "message": "Roles assigned to user",
+        "role_ids": unique_role_ids,
+    }
 
 
 @router.delete("/users/{user_id}/roles/{role_id}", status_code=200)
-async def remove_role(user_id: str, role_id: int, db: AsyncSession = Depends(get_async_db)):
+async def remove_role(user_id: UUID, role_id: int, db: AsyncSession = Depends(get_async_db)):
+    user_id = str(user_id)
     user = (
         await db.execute(select(User).options(selectinload(User.roles)).where(User.id == user_id))
     ).scalars().one_or_none()

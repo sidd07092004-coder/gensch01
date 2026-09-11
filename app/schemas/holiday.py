@@ -1,11 +1,13 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, StringConstraints
 from datetime import date
-from typing import Optional
+from typing import Annotated, Optional
+
+NonBlankStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
 class HolidayCreate(BaseModel):
     academic_session_id: int
-    title: str
+    title: NonBlankStr = Field(..., max_length=100)
     start_date: date
     end_date: Optional[date] = None
 
