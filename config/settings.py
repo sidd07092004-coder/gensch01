@@ -61,7 +61,7 @@ DATABASE_URL: str = _require("DATABASE_URL")
 _raw_origins: str = _optional(
     "CORS_ORIGINS",
     # Dev-safe default: allow local dev servers
-    "http://localhost:3000,http://localhost:5173,http://127.0.0.1:3000,http://127.0.0.1:5173",
+    "http://localhost:3000,http://localhost:5173,http://127.0.0.1:3000,http://127.0.0.1:5173,http://10.2.22.108:1002",
 )
 CORS_ORIGINS: List[str] = [o.strip() for o in _raw_origins.split(",") if o.strip()]
 
