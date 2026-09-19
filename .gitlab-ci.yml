@@ -85,6 +85,6 @@ build_and_deploy:
     - sleep 5
     - docker ps | grep $CONTAINER_NAME
     - echo "Health check (liveness + DB readiness)..."
-    - curl -fsS http://localhost:$CONTAINER_PORT/health
+    - docker exec $CONTAINER_NAME python -c "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:' + '$CONTAINER_PORT' + '/health', timeout=10).status == 200 else 1)"
     - echo "NOTE - app global handler returns generic 500 bodies; real errors only surface in 'docker logs $CONTAINER_NAME'."
     - echo "Backend deployment completed successfully."
