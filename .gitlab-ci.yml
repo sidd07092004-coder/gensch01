@@ -2,6 +2,16 @@ stages:
   - db-migrate
   - build-and-deploy
 
+# Only branch pipelines on the deploy branches (main/reference) are ever
+# created. Every other ref (master, feature branches, tags, MR pipelines) is
+# rejected up front so GitLab does NOT create an empty pipeline and does not
+# surface confusing "no jobs" / "invalid configuration" warnings. This mirrors
+# the previous per-job `only: [main, reference]` behavior exactly.
+workflow:
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main" || $CI_COMMIT_BRANCH == "reference"'
+    - when: never
+
 variables:
   CONTAINER_NAME: "generic-school-management-backend"
   IMAGE_NAME: "generic-school-management-backend"
@@ -24,9 +34,8 @@ variables:
 db_migrate:
   stage: db-migrate
   image: docker:29.3.1        # docker CLI only; the runner supplies the socket
-  only:
-    - main
-    - reference
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main" || $CI_COMMIT_BRANCH == "reference"'
   tags:
     - docker-EPS              # same runner as build_and_deploy (has docker-socket access)
   script:
@@ -37,9 +46,8 @@ db_migrate:
 build_and_deploy:
   stage: build-and-deploy
   image: docker:29.3.1
-  only:
-    - main
-    - reference
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main" || $CI_COMMIT_BRANCH == "reference"'
   tags:
     - docker-EPS
   script:
@@ -77,6 +85,6 @@ build_and_deploy:
     - sleep 5
     - docker ps | grep $CONTAINER_NAME
     - echo "Health check (liveness + DB readiness)..."
-    - curl -fsS http://localhost:8001/health
+    - curl -fsS http://localhost:$CONTAINER_PORT/health
     - echo "NOTE: app global handler returns generic 500 bodies; real errors only surface in 'docker logs $CONTAINER_NAME'."
     - echo "Backend deployment completed successfully."
