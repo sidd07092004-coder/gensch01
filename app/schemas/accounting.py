@@ -93,6 +93,13 @@ class FeeAdjustmentRequest(BaseModel):
     reason: str
 
 
+class FeeAdjustmentUpdate(BaseModel):
+    adjustment_type: Optional[AdjustmentTypeEnum] = None
+    amount: Optional[float] = Field(None, gt=0)
+    reason: Optional[str] = None
+    applied_date: Optional[date] = None
+
+
 class FeeAdjustmentResponse(BaseModel):
     id: int
     enrollment_id: int
@@ -156,3 +163,19 @@ class SalaryHistoryResponse(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+# --- Payroll update payloads (ledger rows stay immutable; metadata only) ---
+
+class SalaryLedgerUpdate(BaseModel):
+    """Metadata-only update for a salary ledger entry.
+
+    Amount / transaction_type are intentionally excluded: mutating them would
+    desynchronize the teacher's unpaid_salary_balance and break the audit trail.
+    """
+    transaction_date: Optional[date] = None
+    description: Optional[str] = None
+
+
+class SalaryHistoryUpdate(BaseModel):
+    payout_status: Optional[str] = Field(None, pattern="^(PENDING|PROCESSED)$")

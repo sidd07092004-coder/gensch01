@@ -3,14 +3,21 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, or_
 from app.schemas.auth import LoginRequest, TokenResponse
 from config.database import get_async_db
-from config.security import verify_password
+from config.security import verify_password, hash_password
 from app.models.user import User, Admin, Teacher, Student
+from app.api.rate_limit import rate_limit
 import jwt
 from datetime import datetime, timedelta
 
 from config.settings import SECRET_KEY, JWT_ALGORITHM, JWT_EXPIRY_HOURS
 
 router = APIRouter(prefix="/auth", tags=["Authentication Engine"])
+
+# Pre-computed bcrypt hash of a random value. When the submitted username does
+# not match any account we still run a full bcrypt verify against this hash so
+# the "unknown user" and "wrong password" paths take the same time (mitigates
+# user enumeration via response timing).
+_DUMMY_PASSWORD_HASH = hash_password("timing-equalizer-unknown-user")
 
 
 def create_access_token(data: dict, expires_delta: timedelta) -> str:
@@ -48,7 +55,7 @@ def _resolve_primary_role(user: User) -> str:
     return "unknown"
 
 
-@router.post("/login", response_model=TokenResponse)
+@router.post("/login", response_model=TokenResponse, dependencies=[Depends(rate_limit(10, 60, scope="login"))])
 async def login(payload: LoginRequest, db: AsyncSession = Depends(get_async_db)):
     username = payload.username.strip()
 
@@ -57,13 +64,13 @@ async def login(payload: LoginRequest, db: AsyncSession = Depends(get_async_db))
     )
     user = (await db.execute(user_query)).scalar_one_or_none()
 
-    if not user or not user.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid credentials",
-        )
+    # Always run a bcrypt verify — against the real hash when the account
+    # exists and is active, otherwise against the dummy hash — so the timing
+    # and the 401 response are indistinguishable for both failure modes.
+    password_hash = user.password_hash if (user and user.is_active) else _DUMMY_PASSWORD_HASH
+    password_ok = verify_password(payload.password, password_hash)
 
-    if not verify_password(payload.password, user.password_hash):
+    if not user or not user.is_active or not password_ok:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid credentials",

@@ -15,8 +15,8 @@ from sqlalchemy.orm import selectinload
 from pydantic import BaseModel, Field, field_validator
 
 from config.database import get_async_db
-from config.security import hash_password
-from app.api.dependencies import require_admin, get_current_user
+from config.security import hash_password, validate_password_strength
+from app.api.dependencies import require_admin, require_super_admin, get_current_user
 from app.models.user import User, Role, RolePermission, UserRole, Permission, RoleNameEnum
 from app.models.enrolment import StudentParentLink
 from app.models.user import Student
@@ -32,7 +32,9 @@ def _normalize_uuid(value: str) -> str:
 router = APIRouter(
     prefix="/admin/access",
     tags=["Access Control (Super Admin)"],
-    dependencies=[Depends(require_admin)],
+    # No blanket dependency: read-only catalog routes stay on require_admin,
+    # mutating role/governance routes are individually gated by
+    # require_super_admin (see AGENTS.md Known Issue #2).
 )
 
 SYSTEM_ROLE_NAMES = {RoleNameEnum.SUPER_ADMIN.value, RoleNameEnum.ADMIN.value,
@@ -69,6 +71,7 @@ class RoleCreate(BaseModel):
 
 
 class RoleUpdate(BaseModel):
+    role_name: str | None = None
     role_label: str | None = None
     permission_codes: List[str] = []
 
@@ -113,7 +116,7 @@ class ParentLinkOut(BaseModel):
 class UserAccessCreate(BaseModel):
     email: str = Field(..., min_length=3, max_length=255)
     phone_number: Optional[str] = None
-    password: str = Field(..., min_length=6, max_length=255)
+    password: str = Field(..., min_length=8, max_length=128)
     role_ids: List[int] = []
     is_active: bool = True
 
@@ -127,13 +130,13 @@ def _all_permission_codes():
     return [p.value for p in PermissionCode if p is not PermissionCode.ALL]
 
 
-@router.get("/permissions", response_model=List[PermissionOut])
+@router.get("/permissions", response_model=List[PermissionOut], dependencies=[Depends(require_admin)])
 async def list_permissions(db: AsyncSession = Depends(get_async_db)):
     perms = (await db.execute(select(Permission).order_by(Permission.category, Permission.permission_code))).scalars().all()
     return perms
 
 
-@router.get("/roles", response_model=List[RoleOut])
+@router.get("/roles", response_model=List[RoleOut], dependencies=[Depends(require_admin)])
 async def list_roles(db: AsyncSession = Depends(get_async_db)):
     roles = (
         await db.execute(
@@ -143,7 +146,7 @@ async def list_roles(db: AsyncSession = Depends(get_async_db)):
     return roles
 
 
-@router.post("/roles", response_model=RoleOut, status_code=201)
+@router.post("/roles", response_model=RoleOut, status_code=201, dependencies=[Depends(require_super_admin)])
 async def create_role(payload: RoleCreate, db: AsyncSession = Depends(get_async_db)):
     name = payload.role_name.strip().upper()
     if not name:
@@ -165,13 +168,24 @@ async def create_role(payload: RoleCreate, db: AsyncSession = Depends(get_async_
     )).scalar_one()
 
 
-@router.put("/roles/{role_id}", response_model=RoleOut)
+@router.put("/roles/{role_id}", response_model=RoleOut, dependencies=[Depends(require_super_admin)])
 async def update_role(role_id: int, payload: RoleUpdate, db: AsyncSession = Depends(get_async_db)):
     role = await db.get(Role, role_id)
     if not role:
         raise HTTPException(404, "Role not found")
     if role.is_system:
         raise HTTPException(400, "System roles cannot be modified")
+
+    if payload.role_name is not None:
+        new_name = payload.role_name.strip().upper()
+        if not new_name:
+            raise HTTPException(400, "role_name is required")
+        if new_name in SYSTEM_ROLE_NAMES:
+            raise HTTPException(400, f"'{new_name}' is a system role name and cannot be used for custom roles")
+        dup = (await db.execute(select(Role).where(Role.role_name == new_name, Role.id != role_id))).scalar_one_or_none()
+        if dup:
+            raise HTTPException(400, f"Role '{new_name}' already exists")
+        role.role_name = new_name
 
     if payload.role_label is not None:
         role.role_label = payload.role_label
@@ -184,7 +198,7 @@ async def update_role(role_id: int, payload: RoleUpdate, db: AsyncSession = Depe
     )).scalar_one()
 
 
-@router.delete("/roles/{role_id}", status_code=200)
+@router.delete("/roles/{role_id}", status_code=200, dependencies=[Depends(require_super_admin)])
 async def delete_role(role_id: int, db: AsyncSession = Depends(get_async_db)):
     role = await db.get(Role, role_id)
     if not role:
@@ -198,7 +212,7 @@ async def delete_role(role_id: int, db: AsyncSession = Depends(get_async_db)):
     return {"status": "success", "message": f"Role '{role.role_name}' deleted"}
 
 
-@router.get("/users", response_model=List[UserAccessOut])
+@router.get("/users", response_model=List[UserAccessOut], dependencies=[Depends(require_admin)])
 async def list_users_with_roles(db: AsyncSession = Depends(get_async_db)):
     users = (
         await db.execute(
@@ -210,7 +224,7 @@ async def list_users_with_roles(db: AsyncSession = Depends(get_async_db)):
     return users
 
 
-@router.get("/users/{user_id}", response_model=UserAccessOut)
+@router.get("/users/{user_id}", response_model=UserAccessOut, dependencies=[Depends(require_admin)])
 async def get_user_access(user_id: UUID, db: AsyncSession = Depends(get_async_db)):
     user_id = str(user_id)
     user = (
@@ -225,9 +239,10 @@ async def get_user_access(user_id: UUID, db: AsyncSession = Depends(get_async_db
     return user
 
 
-@router.post("/users", response_model=UserAccessOut, status_code=201)
+@router.post("/users", response_model=UserAccessOut, status_code=201, dependencies=[Depends(require_super_admin)])
 async def create_user_with_roles(payload: UserAccessCreate, db: AsyncSession = Depends(get_async_db)):
     email = payload.email.strip().lower()
+    validate_password_strength(payload.password)
     existing = await db.execute(select(User).where(User.email == email))
     if existing.scalar_one_or_none():
         raise HTTPException(400, "A user with this email already exists")
@@ -260,7 +275,7 @@ async def create_user_with_roles(payload: UserAccessCreate, db: AsyncSession = D
     )).scalars().one()
 
 
-@router.post("/users/{user_id}/roles", status_code=200)
+@router.post("/users/{user_id}/roles", status_code=200, dependencies=[Depends(require_super_admin)])
 async def assign_roles(user_id: UUID, payload: AssignRoleRequest, db: AsyncSession = Depends(get_async_db)):
     user_id = str(user_id)
     user = (
@@ -290,7 +305,7 @@ async def assign_roles(user_id: UUID, payload: AssignRoleRequest, db: AsyncSessi
     }
 
 
-@router.delete("/users/{user_id}/roles/{role_id}", status_code=200)
+@router.delete("/users/{user_id}/roles/{role_id}", status_code=200, dependencies=[Depends(require_super_admin)])
 async def remove_role(user_id: UUID, role_id: int, db: AsyncSession = Depends(get_async_db)):
     user_id = str(user_id)
     user = (
@@ -328,7 +343,7 @@ async def _set_role_permissions(db: AsyncSession, role: Role, codes: List[str]) 
 # Parent <-> Student linking (for the parent portal)
 # ---------------------------------------------------------------------------
 
-@router.get("/parent-links", response_model=List[ParentLinkOut])
+@router.get("/parent-links", response_model=List[ParentLinkOut], dependencies=[Depends(require_admin)])
 async def list_parent_links(db: AsyncSession = Depends(get_async_db)):
     links = (
         await db.execute(select(StudentParentLink).order_by(StudentParentLink.id.desc()))
@@ -348,7 +363,7 @@ async def list_parent_links(db: AsyncSession = Depends(get_async_db)):
     return result
 
 
-@router.post("/parent-links", status_code=201, response_model=ParentLinkOut)
+@router.post("/parent-links", status_code=201, response_model=ParentLinkOut, dependencies=[Depends(require_super_admin)])
 async def create_parent_link(
     payload: ParentLinkCreate,
     db: AsyncSession = Depends(get_async_db),
@@ -389,7 +404,7 @@ async def create_parent_link(
     )
 
 
-@router.delete("/parent-links/{link_id}", status_code=200)
+@router.delete("/parent-links/{link_id}", status_code=200, dependencies=[Depends(require_super_admin)])
 async def delete_parent_link(link_id: int, db: AsyncSession = Depends(get_async_db)):
     link = await db.get(StudentParentLink, link_id)
     if not link:

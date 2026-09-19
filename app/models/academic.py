@@ -16,6 +16,7 @@ from sqlalchemy import (
     ForeignKey,
     UniqueConstraint,
     CheckConstraint,
+    Index,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -75,6 +76,7 @@ class ClassSection(Base):
     __tablename__ = "class_sections"
     __table_args__ = (
         UniqueConstraint("academic_session_id", "class_id", "section_id", name="uq_class_section_session"),
+        Index("ix_class_sections_class_id", "class_id"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -118,6 +120,7 @@ class ClassSubject(Base):
     __tablename__ = "class_subjects"
     __table_args__ = (
         UniqueConstraint("class_section_id", "subject_id", name="uq_class_subject"),
+        Index("ix_class_subjects_subject_id", "subject_id"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)

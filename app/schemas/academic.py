@@ -40,6 +40,10 @@ class ClassCreate(BaseModel):
     class_name: NonBlankStr = Field(..., max_length=50)
 
 
+class ClassUpdate(BaseModel):
+    class_name: Optional[NonBlankStr] = Field(None, max_length=50)
+
+
 class ClassResponse(BaseModel):
     id: int
     class_name: str
@@ -50,6 +54,10 @@ class ClassResponse(BaseModel):
 
 class SectionCreate(BaseModel):
     section_name: NonBlankStr = Field(..., max_length=10)
+
+
+class SectionUpdate(BaseModel):
+    section_name: Optional[NonBlankStr] = Field(None, max_length=10)
 
 
 class SectionResponse(BaseModel):
@@ -63,6 +71,11 @@ class SectionResponse(BaseModel):
 class SubjectCreate(BaseModel):
     subject_code: NonBlankStr = Field(..., max_length=20)
     subject_name: NonBlankStr = Field(..., max_length=100)
+
+
+class SubjectUpdate(BaseModel):
+    subject_code: Optional[NonBlankStr] = Field(None, max_length=20)
+    subject_name: Optional[NonBlankStr] = Field(None, max_length=100)
 
 
 class SubjectResponse(BaseModel):
@@ -80,6 +93,12 @@ class ClassSectionCreate(BaseModel):
     section_id: int
 
 
+class ClassSectionUpdate(BaseModel):
+    academic_session_id: Optional[int] = None
+    class_id: Optional[int] = None
+    section_id: Optional[int] = None
+
+
 class ClassSectionResponse(BaseModel):
     id: int
     academic_session_id: int
@@ -93,6 +112,11 @@ class ClassSectionResponse(BaseModel):
 class ClassSubjectCreate(BaseModel):
     class_section_id: int
     subject_id: int
+
+
+class ClassSubjectUpdate(BaseModel):
+    class_section_id: Optional[int] = None
+    subject_id: Optional[int] = None
 
 
 class ClassSubjectResponse(BaseModel):

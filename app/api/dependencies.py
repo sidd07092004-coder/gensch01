@@ -11,6 +11,30 @@ from config.settings import SECRET_KEY, JWT_ALGORITHM
 
 oauth2_scheme = APIKeyHeader(name="Authorization", auto_error=False)
 
+# Reject non-Bearer auth schemes crisply while still accepting a plain token
+# (the frontend historically sends both "Bearer <jwt>" and a raw "<jwt>").
+# A raw JWT payload always starts with the header's base64url (letters/digits
+# and '-', '_', '.'), so it can never collide with a real scheme keyword.
+_DISALLOWED_AUTH_SCHEMES = ("basic", "digest", "negotiate", "ntlm")
+
+
+def _extract_bearer_token(header_value: str) -> str:
+    """Normalize an Authorization header into a raw token.
+
+    Accepts "Bearer <token>" (any case) and a bare "<token>" for backward
+    compatibility.  Explicitly rejects other auth schemes and empty tokens.
+    """
+    parts = header_value.split(None, 1)
+    if len(parts) == 2:
+        scheme, rest = parts[0], parts[1].strip()
+        if scheme.lower() == "bearer":
+            return rest
+        if scheme.lower() in _DISALLOWED_AUTH_SCHEMES:
+            return ""
+        # Unknown scheme prefix (e.g. "Foo abc") — treat the whole value as a
+        # token so the JWT decode below decides; this keeps raw-token support.
+    return header_value.strip()
+
 
 async def get_current_user(
     token: str = Depends(oauth2_scheme),
@@ -23,11 +47,20 @@ async def get_current_user(
     )
     if not token:
         raise credentials_exception
-    if token.lower().startswith("bearer "):
-        token = token[7:]
+    token = _extract_bearer_token(token)
+    if not token:
+        raise credentials_exception
 
     try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[JWT_ALGORITHM])
+        # python-jose verifies the signature against `algorithms` and validates
+        # the `exp` claim when present. `require_exp=True` hardens issuance so
+        # tokens without an expiry are rejected outright.
+        payload = jwt.decode(
+            token,
+            SECRET_KEY,
+            algorithms=[JWT_ALGORITHM],
+            options={"require_exp": True, "verify_exp": True},
+        )
         user_id: str = payload.get("sub")
         if user_id is None:
             raise credentials_exception
@@ -83,6 +116,16 @@ def user_has_any_staff_access(user: User) -> bool:
     return len(_granted_permission_codes(user)) > 0
 
 
+def user_is_system_admin(user: User) -> bool:
+    """True if the user holds the system ADMIN or SUPER_ADMIN role."""
+    return _has_role(user, RoleNameEnum.ADMIN) or _has_role(user, RoleNameEnum.SUPER_ADMIN)
+
+
+def user_is_super_admin(user: User) -> bool:
+    """True only when the user holds the SUPER_ADMIN role (not plain ADMIN)."""
+    return _has_role(user, RoleNameEnum.SUPER_ADMIN)
+
+
 def require_permission(permission: str):
     """Dependency factory: require the caller to hold `permission`.
 
@@ -123,6 +166,21 @@ async def require_role(*allowed_roles: RoleNameEnum):
 
 async def require_admin(user: User = Depends(get_current_user)):
     if not (_has_role(user, RoleNameEnum.ADMIN) or _has_role(user, RoleNameEnum.SUPER_ADMIN)):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have the required administrative permissions",
+        )
+    return user
+
+
+async def require_super_admin(user: User = Depends(get_current_user)):
+    """Strict gate: only SUPER_ADMIN may pass (plain ADMIN is denied).
+
+    Reserved for access-control / role-governance routes where granting
+    another user the SUPER_ADMIN (or system) role must not be performable
+    by a regular administrator.
+    """
+    if not _has_role(user, RoleNameEnum.SUPER_ADMIN):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You do not have the required administrative permissions",

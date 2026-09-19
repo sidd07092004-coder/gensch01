@@ -39,6 +39,7 @@ from app.models.enrolment import (
 from app.models.accounting import StudentFeeStructure
 from app.models.operations import BusRoute, BusStop
 from app.models.notification import SystemNotice, NoticeTargetEnum
+from app.models.teacher_assign import TeacherClassAssignment, TeacherSubjectAssignment
 from config.security import hash_password
 
 engine = create_async_engine(DATABASE_URL, echo=False)
@@ -160,6 +161,40 @@ async def _seed_teacher(db: AsyncSession, acro: dict) -> dict:
         date_of_birth=date(1985, 7, 15), joining_date=date(2020, 4, 1),
         qualification="M.Sc., B.Ed.", base_salary=45000.00,
     )
+
+    # Link the demo teacher to Class 1-A (class_section 2 = current session
+    # 2026-2027, where Priya Singh is enrolled) so the teacher workbench is
+    # usable on a fresh seed. Both links are idempotent (skip existing rows).
+    teacher_id_str = str(teacher_user.id)
+    existing_ca = (await db.execute(select(TeacherClassAssignment).where(
+        TeacherClassAssignment.teacher_id == teacher_id_str,
+        TeacherClassAssignment.class_section_id == acro["cs2"].id,
+    ))).scalar_one_or_none()
+    if not existing_ca:
+        db.add(TeacherClassAssignment(
+            teacher_id=teacher_id_str,
+            class_section_id=acro["cs2"].id,
+            is_primary_class_teacher=True,
+        ))
+
+    # Subject assignment: Mathematics (MAT) mapped to the same class section.
+    mat_subject = (await db.execute(select(Subject).where(Subject.subject_code == "MAT"))).scalar_one_or_none()
+    if mat_subject:
+        class_subject = (await db.execute(select(ClassSubject).where(
+            ClassSubject.class_section_id == acro["cs2"].id,
+            ClassSubject.subject_id == mat_subject.id,
+        ))).scalar_one_or_none()
+        if class_subject:
+            existing_sa = (await db.execute(select(TeacherSubjectAssignment).where(
+                TeacherSubjectAssignment.teacher_id == teacher_id_str,
+                TeacherSubjectAssignment.class_subject_id == class_subject.id,
+            ))).scalar_one_or_none()
+            if not existing_sa:
+                db.add(TeacherSubjectAssignment(
+                    teacher_id=teacher_id_str,
+                    class_subject_id=class_subject.id,
+                ))
+    await db.flush()
     return {"teacher_user": teacher_user}
 
 

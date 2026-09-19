@@ -1,0 +1,340 @@
+INFO:     Started server process [27261]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:8001 (Press CTRL+C to quit)
+INFO:     127.0.0.1:32898 - "GET /health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:32914 - "GET /health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:32920 - "POST /auth/login HTTP/1.1" 200 OK
+INFO:     127.0.0.1:32934 - "POST /auth/login HTTP/1.1" 200 OK
+INFO:     127.0.0.1:32936 - "POST /auth/login HTTP/1.1" 401 Unauthorized
+INFO:     127.0.0.1:32950 - "POST /auth/login HTTP/1.1" 401 Unauthorized
+INFO:     127.0.0.1:32960 - "POST /auth/login HTTP/1.1" 401 Unauthorized
+INFO:     127.0.0.1:32966 - "GET /admin/students HTTP/1.1" 401 Unauthorized
+INFO:     127.0.0.1:32976 - "GET /admin/students HTTP/1.1" 401 Unauthorized
+INFO:     127.0.0.1:32984 - "GET /admin/students HTTP/1.1" 401 Unauthorized
+INFO:     127.0.0.1:32998 - "GET /admin/students HTTP/1.1" 401 Unauthorized
+INFO:     127.0.0.1:33000 - "GET /admin/students HTTP/1.1" 401 Unauthorized
+INFO:     127.0.0.1:33010 - "POST /auth/login HTTP/1.1" 200 OK
+INFO:     127.0.0.1:49610 - "POST /auth/login HTTP/1.1" 200 OK
+INFO:     127.0.0.1:49624 - "POST /auth/login HTTP/1.1" 200 OK
+INFO:     127.0.0.1:49638 - "POST /auth/login HTTP/1.1" 200 OK
+INFO:     127.0.0.1:49650 - "POST /auth/login HTTP/1.1" 200 OK
+INFO:     127.0.0.1:49656 - "POST /auth/login HTTP/1.1" 429 Too Many Requests
+INFO:     127.0.0.1:49662 - "POST /auth/login HTTP/1.1" 429 Too Many Requests
+INFO:     127.0.0.1:49668 - "POST /auth/login HTTP/1.1" 429 Too Many Requests
+INFO:     127.0.0.1:49678 - "POST /auth/login HTTP/1.1" 429 Too Many Requests
+INFO:     127.0.0.1:49682 - "POST /auth/login HTTP/1.1" 429 Too Many Requests
+INFO:     127.0.0.1:49692 - "POST /auth/login HTTP/1.1" 429 Too Many Requests
+INFO:     127.0.0.1:49704 - "POST /auth/login HTTP/1.1" 429 Too Many Requests
+INFO:     127.0.0.1:49710 - "POST /auth/login HTTP/1.1" 429 Too Many Requests
+INFO:     127.0.0.1:49726 - "POST /auth/login HTTP/1.1" 429 Too Many Requests
+INFO:     127.0.0.1:49736 - "POST /auth/login HTTP/1.1" 429 Too Many Requests
+INFO:     Shutting down
+INFO:     Waiting for application shutdown.
+INFO:     Application shutdown complete.
+INFO:     Finished server process [27261]
+INFO:     Started server process [27323]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:8001 (Press CTRL+C to quit)
+INFO:     127.0.0.1:60182 - "GET /health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:60186 - "POST /auth/login HTTP/1.1" 200 OK
+INFO:     127.0.0.1:60188 - "POST /auth/login HTTP/1.1" 200 OK
+INFO:     127.0.0.1:60202 - "POST /auth/login HTTP/1.1" 200 OK
+INFO:     127.0.0.1:60212 - "POST /auth/login HTTP/1.1" 200 OK
+INFO:     127.0.0.1:60214 - "GET /admin/academic-sessions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:60220 - "POST /admin/academic-sessions HTTP/1.1" 400 Bad Request
+INFO:     127.0.0.1:60228 - "POST /admin/academic-sessions HTTP/1.1" 201 Created
+INFO:     127.0.0.1:60236 - "DELETE /admin/academic-sessions/3 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:60242 - "DELETE /admin/academic-sessions/2 HTTP/1.1" 400 Bad Request
+INFO:     127.0.0.1:60258 - "DELETE /admin/academic-sessions/999999 HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:60274 - "GET /admin/sections HTTP/1.1" 200 OK
+INFO:     127.0.0.1:60276 - "POST /admin/sections HTTP/1.1" 400 Bad Request
+INFO:     127.0.0.1:60286 - "POST /admin/sections HTTP/1.1" 201 Created
+INFO:     127.0.0.1:60296 - "GET /admin/classes HTTP/1.1" 200 OK
+INFO:     127.0.0.1:60304 - "POST /admin/classes HTTP/1.1" 400 Bad Request
+INFO:     127.0.0.1:60308 - "POST /admin/classes HTTP/1.1" 201 Created
+INFO:     127.0.0.1:60310 - "DELETE /admin/classes/2 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:60318 - "GET /admin/subjects HTTP/1.1" 200 OK
+INFO:     127.0.0.1:60332 - "POST /admin/subjects HTTP/1.1" 400 Bad Request
+INFO:     127.0.0.1:60336 - "POST /admin/subjects HTTP/1.1" 201 Created
+INFO:     127.0.0.1:60350 - "DELETE /admin/subjects/5 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:60362 - "DELETE /admin/subjects/1 HTTP/1.1" 400 Bad Request
+INFO:     127.0.0.1:60370 - "GET /admin/class-sections HTTP/1.1" 200 OK
+INFO:     127.0.0.1:60376 - "POST /admin/class-sections HTTP/1.1" 400 Bad Request
+INFO:     127.0.0.1:60378 - "POST /admin/class-sections HTTP/1.1" 201 Created
+INFO:     127.0.0.1:60390 - "DELETE /admin/class-sections/3 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:60406 - "DELETE /admin/class-sections/2 HTTP/1.1" 400 Bad Request
+INFO:     127.0.0.1:60420 - "DELETE /admin/sections/2 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:60428 - "GET /admin/class-subjects HTTP/1.1" 200 OK
+INFO:     127.0.0.1:60432 - "GET /admin/class-subjects?class_section_id=2 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:60436 - "POST /admin/class-subjects HTTP/1.1" 400 Bad Request
+INFO:     127.0.0.1:60446 - "POST /admin/class-subjects HTTP/1.1" 201 Created
+INFO:     127.0.0.1:60456 - "GET /admin/teachers HTTP/1.1" 200 OK
+INFO:     127.0.0.1:60466 - "GET /admin/teachers/6bdd6ca4-3401-4a16-9e4b-103bcd0a8cc2 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:60482 - "PUT /admin/teachers/6bdd6ca4-3401-4a16-9e4b-103bcd0a8cc2 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:60492 - "PUT /admin/teachers/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:60508 - "POST /admin/teachers/6bdd6ca4-3401-4a16-9e4b-103bcd0a8cc2/assign-class HTTP/1.1" 201 Created
+INFO:     127.0.0.1:35358 - "POST /admin/teachers/6bdd6ca4-3401-4a16-9e4b-103bcd0a8cc2/assign-class HTTP/1.1" 400 Bad Request
+INFO:     127.0.0.1:35366 - "POST /admin/teachers/6bdd6ca4-3401-4a16-9e4b-103bcd0a8cc2/assign-subject HTTP/1.1" 201 Created
+INFO:     127.0.0.1:35372 - "POST /admin/teachers/6bdd6ca4-3401-4a16-9e4b-103bcd0a8cc2/assign-subject HTTP/1.1" 400 Bad Request
+INFO:     127.0.0.1:35388 - "DELETE /admin/teachers/6bdd6ca4-3401-4a16-9e4b-103bcd0a8cc2/assign-class/1 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:35404 - "DELETE /admin/teachers/6bdd6ca4-3401-4a16-9e4b-103bcd0a8cc2/assign-class/1 HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:35408 - "DELETE /admin/teachers/6bdd6ca4-3401-4a16-9e4b-103bcd0a8cc2/assign-subject/5 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:35414 - "DELETE /admin/class-subjects/5 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:35426 - "GET /admin/students HTTP/1.1" 200 OK
+INFO:     127.0.0.1:35434 - "GET /admin/students/6648149d-6e87-4659-943a-44b299307f4e HTTP/1.1" 200 OK
+INFO:     127.0.0.1:35448 - "PUT /admin/students/6648149d-6e87-4659-943a-44b299307f4e HTTP/1.1" 200 OK
+INFO:     127.0.0.1:35460 - "PUT /admin/students/6648149d-6e87-4659-943a-44b299307f4e HTTP/1.1" 200 OK
+INFO:     127.0.0.1:35466 - "GET /admin/students/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:35474 - "PUT /admin/students/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:35482 - "POST /admin/students HTTP/1.1" 201 Created
+INFO:     127.0.0.1:35490 - "GET /admin/students/8d8ae5dc-428b-4ea2-acc9-6c97ffe0f8b7 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:35492 - "DELETE /admin/students/8d8ae5dc-428b-4ea2-acc9-6c97ffe0f8b7 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:35506 - "POST /auth/login HTTP/1.1" 401 Unauthorized
+INFO:     127.0.0.1:35514 - "GET /admin/enrollments?class_section_id=2 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:35520 - "POST /admin/enrollments HTTP/1.1" 400 Bad Request
+INFO:     127.0.0.1:35534 - "POST /admin/enrollments HTTP/1.1" 201 Created
+INFO:     127.0.0.1:35548 - "GET /admin/enrollments/1 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:35564 - "POST /admin/exam-terms HTTP/1.1" 201 Created
+INFO:     127.0.0.1:35574 - "POST /admin/exam-schedules HTTP/1.1" 201 Created
+INFO:     127.0.0.1:35584 - "POST /admin/exam-schedules HTTP/1.1" 400 Bad Request
+INFO:     127.0.0.1:35588 - "PUT /admin/exam-schedules/1 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:35594 - "PUT /admin/exam-schedules/1 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:35600 - "GET /admin/exam-terms HTTP/1.1" 200 OK
+INFO:     127.0.0.1:35614 - "GET /admin/exam-schedules HTTP/1.1" 200 OK
+INFO:     127.0.0.1:35630 - "GET /admin/access/roles HTTP/1.1" 200 OK
+INFO:     127.0.0.1:35632 - "POST /admin/access/roles HTTP/1.1" 403 Forbidden
+INFO:     127.0.0.1:35636 - "POST /admin/access/roles HTTP/1.1" 201 Created
+INFO:     127.0.0.1:35652 - "POST /admin/access/roles HTTP/1.1" 400 Bad Request
+INFO:     127.0.0.1:35654 - "POST /admin/access/users HTTP/1.1" 201 Created
+INFO:     127.0.0.1:35666 - "POST /auth/login HTTP/1.1" 200 OK
+INFO:     127.0.0.1:35682 - "GET /admin/students HTTP/1.1" 403 Forbidden
+INFO:     127.0.0.1:35692 - "POST /admin/access/users/ea34fb5c-2078-4183-b42d-d4f256e3d7d7/roles HTTP/1.1" 200 OK
+INFO:     127.0.0.1:35702 - "POST /auth/login HTTP/1.1" 200 OK
+INFO:     127.0.0.1:35714 - "GET /admin/students HTTP/1.1" 200 OK
+INFO:     127.0.0.1:35716 - "PUT /admin/admins/547d0417-e7fc-4805-af7a-5e7d5febb781 HTTP/1.1" 403 Forbidden
+INFO:     127.0.0.1:35722 - "GET /admin/admins HTTP/1.1" 200 OK
+INFO:     127.0.0.1:35726 - "GET /admin/admins/547d0417-e7fc-4805-af7a-5e7d5febb781 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:35738 - "PUT /admin/admins/547d0417-e7fc-4805-af7a-5e7d5febb781 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:35750 - "PUT /admin/admins/547d0417-e7fc-4805-af7a-5e7d5febb781 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:35754 - "PUT /admin/admins/8143956e-ed10-4376-9de6-bcc8bd541dbe HTTP/1.1" 400 Bad Request
+INFO:     127.0.0.1:35760 - "DELETE /admin/admins/8143956e-ed10-4376-9de6-bcc8bd541dbe HTTP/1.1" 400 Bad Request
+INFO:     127.0.0.1:35770 - "DELETE /admin/admins/547d0417-e7fc-4805-af7a-5e7d5febb781 HTTP/1.1" 403 Forbidden
+INFO:     127.0.0.1:35784 - "POST /admin/admins HTTP/1.1" 201 Created
+INFO:     127.0.0.1:35800 - "POST /admin/admins HTTP/1.1" 422 Unprocessable Entity
+INFO:     127.0.0.1:41668 - "POST /admin/admins HTTP/1.1" 400 Bad Request
+INFO:     127.0.0.1:41682 - "POST /admin/access/users/ea34fb5c-2078-4183-b42d-d4f256e3d7d7/roles HTTP/1.1" 200 OK
+INFO:     127.0.0.1:41692 - "DELETE /admin/access/roles/8 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:41708 - "GET /admin/notices HTTP/1.1" 200 OK
+INFO:     127.0.0.1:41716 - "POST /admin/publish HTTP/1.1" 201 Created
+INFO:     127.0.0.1:41726 - "GET /notifications/active HTTP/1.1" 200 OK
+INFO:     127.0.0.1:41738 - "PUT /admin/notices/3 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:41750 - "DELETE /admin/notices/3 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:41752 - "GET /admin/transport/routes HTTP/1.1" 200 OK
+INFO:     127.0.0.1:41758 - "POST /admin/transport/routes HTTP/1.1" 400 Bad Request
+INFO:     127.0.0.1:41770 - "POST /admin/transport/routes HTTP/1.1" 201 Created
+INFO:     127.0.0.1:41786 - "DELETE /admin/transport/routes/2 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:41798 - "DELETE /admin/transport/routes/1 HTTP/1.1" 400 Bad Request
+INFO:     127.0.0.1:41804 - "GET /admin/transport/stops HTTP/1.1" 200 OK
+INFO:     127.0.0.1:41814 - "POST /admin/transport/stops HTTP/1.1" 201 Created
+INFO:     127.0.0.1:41820 - "POST /admin/transport/stops HTTP/1.1" 400 Bad Request
+INFO:     127.0.0.1:41832 - "DELETE /admin/transport/stops/2 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:41836 - "POST /admin/transport/routes HTTP/1.1" 201 Created
+INFO:     127.0.0.1:41848 - "PUT /admin/transport/routes/3 HTTP/1.1" 400 Bad Request
+INFO:     127.0.0.1:41860 - "PUT /admin/transport/routes/3 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:41874 - "POST /admin/transport/stops HTTP/1.1" 201 Created
+INFO:     127.0.0.1:41884 - "POST /admin/transport/stops HTTP/1.1" 400 Bad Request
+INFO:     127.0.0.1:41890 - "POST /admin/transport/stops HTTP/1.1" 201 Created
+INFO:     127.0.0.1:41894 - "PUT /admin/transport/stops/4 HTTP/1.1" 400 Bad Request
+INFO:     127.0.0.1:41900 - "DELETE /admin/transport/stops/4 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:41902 - "DELETE /admin/transport/stops/3 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:41916 - "DELETE /admin/transport/routes/3 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:41922 - "POST /admin/transport/allocations HTTP/1.1" 201 Created
+INFO:     127.0.0.1:41930 - "POST /admin/transport/allocations HTTP/1.1" 400 Bad Request
+INFO:     127.0.0.1:41932 - "GET /admin/transport/allocations HTTP/1.1" 200 OK
+INFO:     127.0.0.1:41938 - "GET /admin/library/books HTTP/1.1" 200 OK
+INFO:     127.0.0.1:41942 - "POST /admin/library/books HTTP/1.1" 201 Created
+INFO:     127.0.0.1:41952 - "GET /admin/library/copies HTTP/1.1" 200 OK
+INFO:     127.0.0.1:41960 - "DELETE /admin/library/books/1 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:41962 - "GET /admin/timetable/slots HTTP/1.1" 200 OK
+INFO:     127.0.0.1:41978 - "POST /admin/timetable/slots HTTP/1.1" 201 Created
+INFO:     127.0.0.1:41980 - "POST /admin/timetable/slots HTTP/1.1" 400 Bad Request
+INFO:     127.0.0.1:41990 - "DELETE /admin/timetable/slots/1 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:41998 - "GET /admin/rstaff/departments HTTP/1.1" 200 OK
+INFO:     127.0.0.1:42008 - "POST /admin/rstaff/departments HTTP/1.1" 201 Created
+INFO:     127.0.0.1:42010 - "POST /admin/rstaff/departments HTTP/1.1" 400 Bad Request
+INFO:     127.0.0.1:42026 - "POST /admin/rstaff/departments HTTP/1.1" 201 Created
+INFO:     127.0.0.1:42036 - "PUT /admin/rstaff/departments/2 HTTP/1.1" 400 Bad Request
+INFO:     127.0.0.1:42040 - "DELETE /admin/rstaff/departments/2 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:42054 - "DELETE /admin/rstaff/departments/1 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:42066 - "POST /admin/rstaff/leaves HTTP/1.1" 201 Created
+INFO:     127.0.0.1:42078 - "PATCH /admin/rstaff/leaves/1/review HTTP/1.1" 200 OK
+INFO:     127.0.0.1:42092 - "GET /admin/holidays HTTP/1.1" 200 OK
+INFO:     127.0.0.1:42102 - "POST /admin/holidays HTTP/1.1" 201 Created
+INFO:     127.0.0.1:42118 - "POST /admin/holidays HTTP/1.1" 201 Created
+INFO:     127.0.0.1:42122 - "PUT /admin/holidays/2 HTTP/1.1" 400 Bad Request
+INFO:     127.0.0.1:42128 - "DELETE /admin/holidays/2 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:42140 - "POST /admin/holidays HTTP/1.1" 400 Bad Request
+INFO:     127.0.0.1:42154 - "DELETE /admin/holidays/1 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:42166 - "GET /admin/payroll/summary HTTP/1.1" 200 OK
+INFO:     127.0.0.1:42168 - "POST /admin/payroll/run HTTP/1.1" 200 OK
+INFO:     127.0.0.1:42176 - "GET /admin/payroll/history/6bdd6ca4-3401-4a16-9e4b-103bcd0a8cc2 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:42182 - "GET /admin/payroll/ledger/6bdd6ca4-3401-4a16-9e4b-103bcd0a8cc2 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:42194 - "POST /admin/payroll/payout HTTP/1.1" 201 Created
+INFO:     127.0.0.1:42200 - "POST /admin/payroll/adjustment HTTP/1.1" 201 Created
+INFO:     127.0.0.1:42202 - "GET /admin/payroll/ledger/6bdd6ca4-3401-4a16-9e4b-103bcd0a8cc2 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:42206 - "PUT /admin/payroll/history/1 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:42218 - "PUT /admin/payroll/history/1 HTTP/1.1" 422 Unprocessable Entity
+INFO:     127.0.0.1:42234 - "DELETE /admin/payroll/history/1 HTTP/1.1" 405 Method Not Allowed
+INFO:     127.0.0.1:42240 - "PUT /admin/payroll/ledger/1 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:42246 - "DELETE /admin/payroll/ledger/1 HTTP/1.1" 405 Method Not Allowed
+INFO:     127.0.0.1:42262 - "GET /admin/fee-structures HTTP/1.1" 200 OK
+INFO:     127.0.0.1:42272 - "POST /admin/fee-structures HTTP/1.1" 400 Bad Request
+INFO:     127.0.0.1:42280 - "PUT /admin/fee-structures/2 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:42296 - "PUT /admin/fee-structures/2 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:42298 - "GET /admin/fee-adjustments HTTP/1.1" 200 OK
+INFO:     127.0.0.1:42308 - "POST /admin/fee-adjustments HTTP/1.1" 201 Created
+INFO:     127.0.0.1:42322 - "GET /admin/fees/status-dashboard HTTP/1.1" 200 OK
+INFO:     127.0.0.1:42338 - "GET /admin/fees/receipts HTTP/1.1" 200 OK
+INFO:     127.0.0.1:42346 - "POST /admin/gallery/album HTTP/1.1" 201 Created
+INFO:     127.0.0.1:42360 - "GET /admin/dashboard/stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:42376 - "GET /admin/dashboard/attendance-report HTTP/1.1" 200 OK
+INFO:     127.0.0.1:42390 - "GET /admin/dashboard/fee-collection-report HTTP/1.1" 200 OK
+INFO:     127.0.0.1:42392 - "GET /student/portal/profile HTTP/1.1" 403 Forbidden
+INFO:     127.0.0.1:42398 - "GET /admin/students HTTP/1.1" 403 Forbidden
+INFO:     127.0.0.1:42414 - "GET /admin/students HTTP/1.1" 403 Forbidden
+INFO:     Shutting down
+INFO:     Waiting for application shutdown.
+INFO:     Application shutdown complete.
+INFO:     Finished server process [27323]
+INFO:     Started server process [27342]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:8001 (Press CTRL+C to quit)
+INFO:     127.0.0.1:34458 - "GET /health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:34462 - "POST /auth/login HTTP/1.1" 200 OK
+INFO:     127.0.0.1:34478 - "POST /auth/login HTTP/1.1" 200 OK
+INFO:     127.0.0.1:51652 - "GET /teacher/profile HTTP/1.1" 200 OK
+INFO:     127.0.0.1:51654 - "GET /teacher/my-class-sections HTTP/1.1" 200 OK
+INFO:     127.0.0.1:51658 - "GET /teacher/my-classroom HTTP/1.1" 200 OK
+INFO:     127.0.0.1:51672 - "GET /teacher/my-subjects HTTP/1.1" 200 OK
+INFO:     127.0.0.1:51674 - "POST /teacher/attendance HTTP/1.1" 201 Created
+INFO:     127.0.0.1:51678 - "POST /teacher/attendance HTTP/1.1" 201 Created
+INFO:     127.0.0.1:51680 - "GET /teacher/classroom-attendance-history?class_section_id=2&date=2026-09-18 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:51688 - "GET /teacher/exam-schedules HTTP/1.1" 200 OK
+INFO:     127.0.0.1:51690 - "POST /teacher/grades?enrollment_id=1 HTTP/1.1" 201 Created
+INFO:     127.0.0.1:51706 - "POST /teacher/grades?enrollment_id=1 HTTP/1.1" 201 Created
+INFO:     127.0.0.1:51720 - "POST /teacher/grades?enrollment_id=1 HTTP/1.1" 201 Created
+INFO:     127.0.0.1:51736 - "POST /teacher/diary HTTP/1.1" 201 Created
+INFO:     127.0.0.1:51748 - "GET /teacher/diary/history HTTP/1.1" 200 OK
+INFO:     127.0.0.1:51756 - "GET /teacher/exam-terms HTTP/1.1" 200 OK
+INFO:     127.0.0.1:51768 - "GET /teacher/students/1/report-card HTTP/1.1" 200 OK
+INFO:     127.0.0.1:51782 - "GET /teacher/students/1/performance-history HTTP/1.1" 200 OK
+INFO:     127.0.0.1:51788 - "GET /teacher/students/3/report-card HTTP/1.1" 403 Forbidden
+INFO:     127.0.0.1:51804 - "GET /teacher/students/3/performance-history HTTP/1.1" 403 Forbidden
+INFO:     127.0.0.1:51806 - "POST /teacher/grades?enrollment_id=3 HTTP/1.1" 403 Forbidden
+INFO:     127.0.0.1:51814 - "POST /auth/login HTTP/1.1" 200 OK
+INFO:     127.0.0.1:51824 - "GET /teacher/students/3/report-card HTTP/1.1" 403 Forbidden
+INFO:     127.0.0.1:51832 - "POST /auth/login HTTP/1.1" 200 OK
+INFO:     127.0.0.1:51846 - "GET /teacher/students/3/report-card HTTP/1.1" 200 OK
+INFO:     127.0.0.1:51858 - "GET /admin/students HTTP/1.1" 403 Forbidden
+INFO:     127.0.0.1:51868 - "GET /teacher/profile HTTP/1.1" 403 Forbidden
+INFO:     127.0.0.1:51878 - "DELETE /admin/enrollments/3 HTTP/1.1" 200 OK
+INFO:     Shutting down
+INFO:     Waiting for application shutdown.
+INFO:     Application shutdown complete.
+INFO:     Finished server process [27342]
+INFO:     Started server process [27365]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:8001 (Press CTRL+C to quit)
+INFO:     127.0.0.1:43518 - "GET /health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:43522 - "POST /auth/login HTTP/1.1" 200 OK
+INFO:     127.0.0.1:43530 - "POST /auth/login HTTP/1.1" 200 OK
+INFO:     127.0.0.1:43538 - "POST /auth/login HTTP/1.1" 200 OK
+INFO:     127.0.0.1:43546 - "GET /student/portal/profile HTTP/1.1" 200 OK
+INFO:     127.0.0.1:43554 - "GET /student/portal/my-enrollments HTTP/1.1" 200 OK
+INFO:     127.0.0.1:43564 - "GET /student/portal/fees/statement HTTP/1.1" 200 OK
+INFO:     127.0.0.1:43578 - "GET /student/portal/fees/ledger HTTP/1.1" 200 OK
+INFO:     127.0.0.1:43586 - "GET /student/portal/attendance HTTP/1.1" 200 OK
+INFO:     127.0.0.1:43588 - "GET /student/portal/attendance/history HTTP/1.1" 200 OK
+INFO:     127.0.0.1:43602 - "GET /student/portal/report-card HTTP/1.1" 200 OK
+INFO:     127.0.0.1:43610 - "GET /student/portal/my-performance-logs HTTP/1.1" 200 OK
+INFO:     127.0.0.1:43612 - "GET /admin/students HTTP/1.1" 403 Forbidden
+INFO:     127.0.0.1:43626 - "GET /teacher/profile HTTP/1.1" 403 Forbidden
+INFO:     127.0.0.1:43630 - "GET /parent/portal/my-children HTTP/1.1" 200 OK
+INFO:     127.0.0.1:43634 - "GET /parent/portal/child/6648149d-6e87-4659-943a-44b299307f4e/profile HTTP/1.1" 200 OK
+INFO:     127.0.0.1:43646 - "GET /parent/portal/child/6648149d-6e87-4659-943a-44b299307f4e/attendance HTTP/1.1" 200 OK
+INFO:     127.0.0.1:43658 - "GET /parent/portal/child/6648149d-6e87-4659-943a-44b299307f4e/fees HTTP/1.1" 200 OK
+INFO:     127.0.0.1:43668 - "GET /parent/portal/child/6648149d-6e87-4659-943a-44b299307f4e/notices HTTP/1.1" 200 OK
+INFO:     127.0.0.1:43678 - "GET /parent/portal/child/6648149d-6e87-4659-943a-44b299307f4e/report-card HTTP/1.1" 200 OK
+INFO:     127.0.0.1:43692 - "GET /parent/portal/child/6648149d-6e87-4659-943a-44b299307f4e/timetable HTTP/1.1" 200 OK
+INFO:     127.0.0.1:43694 - "GET /parent/portal/child/6648149d-6e87-4659-943a-44b299307f4e/transport HTTP/1.1" 200 OK
+INFO:     127.0.0.1:43698 - "GET /admin/students HTTP/1.1" 403 Forbidden
+INFO:     127.0.0.1:43710 - "GET /student/portal/profile HTTP/1.1" 403 Forbidden
+INFO:     127.0.0.1:43712 - "GET /student/portal/profile HTTP/1.1" 401 Unauthorized
+INFO:     127.0.0.1:43722 - "GET /teacher/profile HTTP/1.1" 401 Unauthorized
+INFO:     127.0.0.1:43736 - "GET /parent/portal/my-children HTTP/1.1" 401 Unauthorized
+INFO:     127.0.0.1:43752 - "GET /admin/students HTTP/1.1" 200 OK
+INFO:     Shutting down
+INFO:     Waiting for application shutdown.
+INFO:     Application shutdown complete.
+INFO:     Finished server process [27365]
+INFO:     Started server process [27374]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:8001 (Press CTRL+C to quit)
+INFO:     127.0.0.1:59712 - "GET /health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59720 - "POST /auth/login HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59726 - "POST /auth/login HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59742 - "POST /admin/accounting/trigger-monthly-fees HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59750 - "GET /admin/fees/status-dashboard HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59756 - "PUT /admin/students/6648149d-6e87-4659-943a-44b299307f4e/collect-fee?month=2026-10 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59772 - "PUT /admin/students/6648149d-6e87-4659-943a-44b299307f4e/collect-fee?month=2026-10 HTTP/1.1" 400 Bad Request
+INFO:     127.0.0.1:59778 - "PUT /admin/students/6648149d-6e87-4659-943a-44b299307f4e/collect-fee?month=2026-11 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59780 - "PUT /admin/students/6648149d-6e87-4659-943a-44b299307f4e/collect-fee?month=2026-11 HTTP/1.1" 400 Bad Request
+INFO:     127.0.0.1:59786 - "GET /admin/fees/receipts HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59788 - "PUT /admin/students/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/collect-fee?month=2026-10 HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:59794 - "PUT /admin/students/6648149d-6e87-4659-943a-44b299307f4e/collect-fee?month=2026-12 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59800 - "GET / HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59810 - "POST /public/admissions/apply HTTP/1.1" 201 Created
+INFO:     127.0.0.1:59824 - "POST /public/admissions/apply HTTP/1.1" 422 Unprocessable Entity
+INFO:     127.0.0.1:59836 - "GET /admin/applications HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59840 - "PATCH /admin/applications/392107d5-b17c-4edd-91f9-bf1088ee12f9/review HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59842 - "PATCH /admin/applications/392107d5-b17c-4edd-91f9-bf1088ee12f9/review HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59856 - "POST /admin/applications/392107d5-b17c-4edd-91f9-bf1088ee12f9/enroll HTTP/1.1" 201 Created
+INFO:     127.0.0.1:59858 - "PATCH /admin/applications/392107d5-b17c-4edd-91f9-bf1088ee12f9/cancel HTTP/1.1" 400 Bad Request
+INFO:     127.0.0.1:59862 - "PATCH /admin/applications/c04ee42d-6ba2-4e2f-8c4a-c25c90a6c174/cancel HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59864 - "PATCH /admin/applications/f14f2049-5811-42dc-afd0-a33d5aaa7f2b/cancel HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59872 - "PATCH /admin/applications/95eb686c-2079-4681-a193-f58b5c0c1c6d/cancel HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59876 - "PATCH /admin/applications/d6234dba-11e9-49a9-8587-1731bf0c37fe/cancel HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59878 - "PATCH /admin/applications/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/cancel HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:59880 - "POST /public/admissions/apply HTTP/1.1" 422 Unprocessable Entity
+INFO:     127.0.0.1:59892 - "POST /public/admissions/apply HTTP/1.1" 422 Unprocessable Entity
+INFO:     127.0.0.1:59906 - "POST /public/admissions/apply HTTP/1.1" 422 Unprocessable Entity
+INFO:     127.0.0.1:59914 - "POST /public/admissions/apply HTTP/1.1" 429 Too Many Requests
+INFO:     127.0.0.1:59924 - "POST /public/admissions/apply HTTP/1.1" 429 Too Many Requests
+INFO:     127.0.0.1:59930 - "GET /gallery/public HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52126 - "POST /admin/gallery/album HTTP/1.1" 201 Created
+INFO:     127.0.0.1:52140 - "GET /gallery/public HTTP/1.1" 200 OK
+INFO:     127.0.0.1:40210 - "POST /auth/login HTTP/1.1" 200 OK
+INFO:     127.0.0.1:40218 - "POST /auth/login HTTP/1.1" 200 OK
+INFO:     127.0.0.1:40230 - "POST /auth/login HTTP/1.1" 200 OK
+INFO:     127.0.0.1:40246 - "POST /auth/login HTTP/1.1" 422 Unprocessable Entity
+INFO:     127.0.0.1:40252 - "POST /auth/login HTTP/1.1" 422 Unprocessable Entity
+INFO:     127.0.0.1:40264 - "POST /auth/login HTTP/1.1" 422 Unprocessable Entity
+INFO:     127.0.0.1:40276 - "GET /admin/fees/receipts HTTP/1.1" 200 OK
+INFO:     127.0.0.1:40286 - "GET /admin/fees/receipts/3 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:40292 - "GET /admin/fees/receipts/3 HTTP/1.1" 401 Unauthorized
+INFO:     127.0.0.1:40296 - "GET /parent/portal/child/6648149d-6e87-4659-943a-44b299307f4e/profile HTTP/1.1" 403 Forbidden
+INFO:     127.0.0.1:40308 - "GET /parent/portal/child/6648149d-6e87-4659-943a-44b299307f4e/fees HTTP/1.1" 403 Forbidden
+INFO:     127.0.0.1:40322 - "GET /admin/students HTTP/1.1" 200 OK
+INFO:     127.0.0.1:40326 - "GET /parent/portal/child/8d8ae5dc-428b-4ea2-acc9-6c97ffe0f8b7/profile HTTP/1.1" 403 Forbidden
+INFO:     127.0.0.1:40330 - "GET /public/holidays HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:40336 - "GET /holidays HTTP/1.1" 200 OK
+INFO:     127.0.0.1:40340 - "GET /gallery/public HTTP/1.1" 200 OK
+INFO:     Shutting down
+INFO:     Waiting for application shutdown.
+INFO:     Application shutdown complete.
+INFO:     Finished server process [27374]

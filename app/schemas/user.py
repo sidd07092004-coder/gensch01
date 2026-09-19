@@ -26,7 +26,7 @@ class UserOut(BaseModel):
 
 class AdminCreate(BaseModel):
     email: EmailStr
-    password: str = Field(..., min_length=6)
+    password: str = Field(..., min_length=8, max_length=128)
     phone_number: Optional[str] = None
     first_name: str
     last_name: str
@@ -46,9 +46,18 @@ class AdminResponse(BaseModel):
         from_attributes = True
 
 
+class AdminUpdate(BaseModel):
+    first_name: Optional[str] = None
+    last_name: Optional[str] = None
+    designation: Optional[str] = None
+    email: Optional[EmailStr] = None
+    phone_number: Optional[str] = None
+    password: Optional[str] = Field(None, min_length=8, max_length=128)
+
+
 class TeacherCreate(BaseModel):
     email: EmailStr
-    password: str = Field(..., min_length=6)
+    password: str = Field(..., min_length=8, max_length=128)
     phone_number: Optional[str] = None
     employee_code: str
     first_name: str
@@ -103,7 +112,7 @@ class StudentCreate(BaseModel):
     address: str
     admission_date: date
     email: Optional[EmailStr] = None
-    password: Optional[str] = Field(None, min_length=6)
+    password: Optional[str] = Field(None, min_length=8, max_length=128)
     phone_number: Optional[str] = None
 
 
@@ -117,7 +126,7 @@ class StudentUpdate(BaseModel):
     guardian_phone: Optional[str] = None
     address: Optional[str] = None
     email: Optional[EmailStr] = None
-    password: Optional[str] = Field(None, min_length=6)
+    password: Optional[str] = Field(None, min_length=8, max_length=128)
 
 
 class StudentResponse(BaseModel):

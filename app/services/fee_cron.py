@@ -8,6 +8,7 @@ UNPAID status row is created.
 from datetime import datetime
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.enrolment import StudentAcademicEnrollment
@@ -35,7 +36,7 @@ async def generate_monthly_fees_job(db: AsyncSession, month_year: datetime | Non
         check_query = select(StudentMonthlyFeeStatus).where(
             StudentMonthlyFeeStatus.enrollment_id == enrollment.id,
             StudentMonthlyFeeStatus.month_year == target_month,
-        )
+        ).with_for_update()
         existing = (await db.execute(check_query)).scalar_one_or_none()
         if existing:
             continue
@@ -61,7 +62,18 @@ async def generate_monthly_fees_job(db: AsyncSession, month_year: datetime | Non
             status=FeeStatusEnum.UNPAID.value,
         )
         db.add(fee_record)
-        created += 1
+        try:
+            # Flush + commit inside the same try so a concurrent cron run that
+            # inserted the same UNIQUE (enrollment_id, month_year) row between
+            # our SELECT and INSERT surfaces here instead of as an unhandled
+            # IntegrityError at a single trailing commit.
+            await db.flush()
+            await db.commit()
+            created += 1
+        except IntegrityError:
+            # Lost the race — the fee status already exists (another cron run
+            # or an on-the-fly collection). Roll back this enrollment's insert
+            # and keep going; re-runs are idempotent.
+            await db.rollback()
 
-    await db.commit()
     return {"month": target_month.isoformat(), "fee_records_created": created}
