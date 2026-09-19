@@ -1,0 +1,2401 @@
+[
+ {
+  "id": "AUTH-01",
+  "area": "AUTH",
+  "desc": "login admin (valid creds)",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": "role=ADMIN"
+ },
+ {
+  "id": "AUTH-01b",
+  "area": "AUTH",
+  "desc": "login returns ADMIN role (payload)",
+  "expected": "ADMIN",
+  "actual": "ADMIN",
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "AUTH-02",
+  "area": "AUTH",
+  "desc": "login via phone number",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "AUTH-03",
+  "area": "AUTH",
+  "desc": "login wrong password",
+  "expected": 401,
+  "actual": 401,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "AUTH-04",
+  "area": "AUTH",
+  "desc": "login nonexistent user",
+  "expected": 401,
+  "actual": 401,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "AUTH-05",
+  "area": "AUTH",
+  "desc": "login inactive user",
+  "expected": 401,
+  "actual": 401,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "AUTH-06",
+  "area": "AUTH",
+  "desc": "no token on admin route",
+  "expected": 401,
+  "actual": 401,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "AUTH-07",
+  "area": "AUTH",
+  "desc": "malformed bearer token",
+  "expected": 401,
+  "actual": 401,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "AUTH-08",
+  "area": "AUTH",
+  "desc": "expired token",
+  "expected": 401,
+  "actual": 401,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "AUTH-09",
+  "area": "AUTH",
+  "desc": "token signed with wrong key",
+  "expected": 401,
+  "actual": 401,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "AUTH-10",
+  "area": "AUTH",
+  "desc": "valid signature, unknown user sub",
+  "expected": 401,
+  "actual": 401,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "AUTH-11",
+  "area": "AUTH",
+  "desc": "login hammer -> 429 appears (rate limit)",
+  "expected": [
+   200,
+   401,
+   429
+  ],
+  "actual": 429,
+  "ok": true,
+  "extra": "all=[200, 200, 200, 200, 200, 429, 429, 429, 429, 429, 429, 429, 429, 429, 429]"
+ },
+ {
+  "id": "AUTH-11b",
+  "area": "AUTH",
+  "desc": "login hammer produced >=1 x 429",
+  "expected": true,
+  "actual": true,
+  "ok": true,
+  "extra": "codes=[200, 200, 200, 200, 200, 429, 429, 429, 429, 429, 429, 429, 429, 429, 429]"
+ },
+ {
+  "id": "ADM-01",
+  "area": "ADM",
+  "desc": "GET academic-sessions",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": "len=2"
+ },
+ {
+  "id": "ADM-02",
+  "area": "ADM",
+  "desc": "POST duplicate session name",
+  "expected": 400,
+  "actual": 400,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-03",
+  "area": "ADM",
+  "desc": "POST new session",
+  "expected": [
+   200,
+   201
+  ],
+  "actual": 201,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-04",
+  "area": "ADM",
+  "desc": "DELETE newly created session",
+  "expected": [
+   200,
+   204
+  ],
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-05",
+  "area": "ADM",
+  "desc": "DELETE current(active) session",
+  "expected": 400,
+  "actual": 400,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-05b",
+  "area": "ADM",
+  "desc": "DELETE nonexistent session -> 404",
+  "expected": 404,
+  "actual": 404,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-06",
+  "area": "ADM",
+  "desc": "GET sections",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": "len=1"
+ },
+ {
+  "id": "ADM-07",
+  "area": "ADM",
+  "desc": "POST duplicate section name",
+  "expected": 400,
+  "actual": 400,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-08",
+  "area": "ADM",
+  "desc": "POST new section",
+  "expected": [
+   200,
+   201
+  ],
+  "actual": 201,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-09",
+  "area": "ADM",
+  "desc": "GET classes",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": "len=1"
+ },
+ {
+  "id": "ADM-10",
+  "area": "ADM",
+  "desc": "POST duplicate class name",
+  "expected": 400,
+  "actual": 400,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-11",
+  "area": "ADM",
+  "desc": "POST new class",
+  "expected": [
+   200,
+   201
+  ],
+  "actual": 201,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-11b",
+  "area": "ADM",
+  "desc": "DELETE new class",
+  "expected": [
+   200,
+   204
+  ],
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-12",
+  "area": "ADM",
+  "desc": "GET subjects",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": "len=4"
+ },
+ {
+  "id": "ADM-13",
+  "area": "ADM",
+  "desc": "POST duplicate subject code",
+  "expected": 400,
+  "actual": 400,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-14",
+  "area": "ADM",
+  "desc": "POST new subject",
+  "expected": [
+   200,
+   201
+  ],
+  "actual": 201,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-14b",
+  "area": "ADM",
+  "desc": "DELETE new subject",
+  "expected": [
+   200,
+   204
+  ],
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-15",
+  "area": "ADM",
+  "desc": "DELETE subject in use by class-subjects",
+  "expected": 400,
+  "actual": 400,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-16",
+  "area": "ADM",
+  "desc": "GET class-sections",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": "len=2"
+ },
+ {
+  "id": "ADM-17",
+  "area": "ADM",
+  "desc": "POST duplicate class-section",
+  "expected": 400,
+  "actual": 400,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-18",
+  "area": "ADM",
+  "desc": "POST new class-section",
+  "expected": [
+   200,
+   201
+  ],
+  "actual": 201,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-18b",
+  "area": "ADM",
+  "desc": "DELETE new class-section",
+  "expected": [
+   200,
+   204
+  ],
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-19",
+  "area": "ADM",
+  "desc": "DELETE class-section with enrollments",
+  "expected": 400,
+  "actual": 400,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-20",
+  "area": "ADM",
+  "desc": "DELETE section after class-section cleanup",
+  "expected": [
+   200,
+   204
+  ],
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-21",
+  "area": "ADM",
+  "desc": "GET class-subjects for cs2",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": "len=4"
+ },
+ {
+  "id": "ADM-22",
+  "area": "ADM",
+  "desc": "POST duplicate class-subject",
+  "expected": 400,
+  "actual": 400,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-23",
+  "area": "ADM",
+  "desc": "POST class-subject in cs1",
+  "expected": [
+   200,
+   201
+  ],
+  "actual": 201,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-30",
+  "area": "ADM",
+  "desc": "GET teachers",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": "len=1"
+ },
+ {
+  "id": "ADM-31",
+  "area": "ADM",
+  "desc": "GET teacher by id",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-32",
+  "area": "ADM",
+  "desc": "PUT update teacher phone",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-33",
+  "area": "ADM",
+  "desc": "PUT nonexistent teacher",
+  "expected": 404,
+  "actual": 404,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-34",
+  "area": "ADM",
+  "desc": "POST assign teacher to cs1",
+  "expected": [
+   200,
+   201
+  ],
+  "actual": 201,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-35",
+  "area": "ADM",
+  "desc": "POST duplicate teacher assign-class",
+  "expected": 400,
+  "actual": 400,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-36",
+  "area": "ADM",
+  "desc": "POST assign teacher subject",
+  "expected": [
+   200,
+   201
+  ],
+  "actual": 201,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-37",
+  "area": "ADM",
+  "desc": "POST duplicate teacher assign-subject",
+  "expected": 400,
+  "actual": 400,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-38",
+  "area": "ADM",
+  "desc": "DELETE teacher assign-class",
+  "expected": [
+   200,
+   204
+  ],
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-39",
+  "area": "ADM",
+  "desc": "DELETE already-removed assign-class",
+  "expected": [
+   404,
+   400
+  ],
+  "actual": 404,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-40",
+  "area": "ADM",
+  "desc": "DELETE teacher assign-subject",
+  "expected": [
+   200,
+   204
+  ],
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-41",
+  "area": "ADM",
+  "desc": "DELETE class-subject cleanup",
+  "expected": [
+   200,
+   204
+  ],
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-50",
+  "area": "ADM",
+  "desc": "GET students",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": "len=1"
+ },
+ {
+  "id": "ADM-51",
+  "area": "ADM",
+  "desc": "GET student by id",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-52",
+  "area": "ADM",
+  "desc": "PUT update student first_name",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-52b",
+  "area": "ADM",
+  "desc": "PUT revert student first_name",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-53",
+  "area": "ADM",
+  "desc": "GET nonexistent student",
+  "expected": 404,
+  "actual": 404,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-54",
+  "area": "ADM",
+  "desc": "PUT nonexistent student",
+  "expected": 404,
+  "actual": 404,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-55",
+  "area": "ADM",
+  "desc": "POST onboard new student",
+  "expected": [
+   200,
+   201
+  ],
+  "actual": 201,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-56",
+  "area": "ADM",
+  "desc": "GET onboarded student",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-57",
+  "area": "ADM",
+  "desc": "DELETE (soft) onboarded student",
+  "expected": [
+   200,
+   204
+  ],
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-58",
+  "area": "ADM",
+  "desc": "login soft-deleted student user -> inactive",
+  "expected": 401,
+  "actual": 401,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-59",
+  "area": "ADM",
+  "desc": "GET enrollments for cs2",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": "len=2"
+ },
+ {
+  "id": "ADM-60",
+  "area": "ADM",
+  "desc": "POST duplicate enrollment (student in cs2)",
+  "expected": 400,
+  "actual": 400,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-61",
+  "area": "ADM",
+  "desc": "POST second enrollment (Priya in cs1)",
+  "expected": [
+   200,
+   201
+  ],
+  "actual": 201,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-62",
+  "area": "ADM",
+  "desc": "GET enrollment 1",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-70",
+  "area": "ADM",
+  "desc": "POST exam term",
+  "expected": [
+   200,
+   201
+  ],
+  "actual": 201,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-71",
+  "area": "ADM",
+  "desc": "POST exam schedule",
+  "expected": [
+   200,
+   201
+  ],
+  "actual": 201,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-72",
+  "area": "ADM",
+  "desc": "POST duplicate exam schedule",
+  "expected": 400,
+  "actual": 400,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-73",
+  "area": "ADM",
+  "desc": "PUT exam schedule date",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-73b",
+  "area": "ADM",
+  "desc": "PUT revert exam schedule date",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-74",
+  "area": "ADM",
+  "desc": "GET exam terms",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-75",
+  "area": "ADM",
+  "desc": "GET exam schedules",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-80",
+  "area": "ADM",
+  "desc": "GET roles (admin ok)",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-81",
+  "area": "ADM",
+  "desc": "POST role with plain ADMIN -> 403 (super-admin gate)",
+  "expected": 403,
+  "actual": 403,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-82",
+  "area": "ADM",
+  "desc": "POST role with SUPER_ADMIN",
+  "expected": 201,
+  "actual": 201,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-83",
+  "area": "ADM",
+  "desc": "POST duplicate role name",
+  "expected": 400,
+  "actual": 400,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-84",
+  "area": "ADM",
+  "desc": "POST access user with no-perm role",
+  "expected": 201,
+  "actual": 201,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-85",
+  "area": "ADM",
+  "desc": "no-perm user on admin route -> 403",
+  "expected": 403,
+  "actual": 403,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-86",
+  "area": "ADM",
+  "desc": "super-admin grants SUPER_ADMIN role",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-87",
+  "area": "ADM",
+  "desc": "escalated user now reaches admin route",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-88",
+  "area": "ADM",
+  "desc": "plain ADMIN PUT /admin/admins -> 403",
+  "expected": 403,
+  "actual": 403,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-88b",
+  "area": "ADM",
+  "desc": "GET admins list",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-88c",
+  "area": "ADM",
+  "desc": "GET admin by id",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-89",
+  "area": "ADM",
+  "desc": "SUPER_ADMIN PUT other admin ok",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-89b",
+  "area": "ADM",
+  "desc": "revert designation",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-89c",
+  "area": "ADM",
+  "desc": "SUPER_ADMIN PUT own admin -> 400 (self-guard)",
+  "expected": 400,
+  "actual": 400,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-95a",
+  "area": "ADM",
+  "desc": "SUPER_ADMIN DELETE own admin -> 400 (self-guard)",
+  "expected": 400,
+  "actual": 400,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-94",
+  "area": "ADM",
+  "desc": "plain ADMIN DELETE admin -> 403",
+  "expected": 403,
+  "actual": 403,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-92",
+  "area": "ADM",
+  "desc": "POST create admin",
+  "expected": 201,
+  "actual": 201,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-93",
+  "area": "ADM",
+  "desc": "POST admin weak password -> 422",
+  "expected": 422,
+  "actual": 422,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-93b",
+  "area": "ADM",
+  "desc": "POST admin duplicate email -> 400",
+  "expected": 400,
+  "actual": 400,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-90",
+  "area": "ADM",
+  "desc": "DELETE QA role after detach",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-95",
+  "area": "ADM",
+  "desc": "GET notices",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": "len=2"
+ },
+ {
+  "id": "ADM-96",
+  "area": "ADM",
+  "desc": "POST publish notice",
+  "expected": [
+   200,
+   201
+  ],
+  "actual": 201,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-97",
+  "area": "ADM",
+  "desc": "GET public active notifications",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-98",
+  "area": "ADM",
+  "desc": "PUT notice",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-99",
+  "area": "ADM",
+  "desc": "DELETE notice",
+  "expected": [
+   200,
+   204
+  ],
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-100",
+  "area": "ADM",
+  "desc": "GET transport routes",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": "len=1"
+ },
+ {
+  "id": "ADM-101",
+  "area": "ADM",
+  "desc": "POST duplicate route name",
+  "expected": 400,
+  "actual": 400,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-102",
+  "area": "ADM",
+  "desc": "POST new route",
+  "expected": [
+   200,
+   201
+  ],
+  "actual": 201,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-102b",
+  "area": "ADM",
+  "desc": "DELETE new route",
+  "expected": [
+   200,
+   204
+  ],
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-103",
+  "area": "ADM",
+  "desc": "F-04: DELETE route in use by stops -> 400",
+  "expected": 400,
+  "actual": 400,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-104",
+  "area": "ADM",
+  "desc": "GET transport stops",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": "len=1"
+ },
+ {
+  "id": "ADM-105",
+  "area": "ADM",
+  "desc": "POST new stop",
+  "expected": [
+   200,
+   201
+  ],
+  "actual": 201,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-105k",
+  "area": "ADM",
+  "desc": "F-02: POST duplicate stop (same route+name) -> 400",
+  "expected": 400,
+  "actual": 400,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-105b",
+  "area": "ADM",
+  "desc": "DELETE new stop",
+  "expected": [
+   200,
+   204
+  ],
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-105c",
+  "area": "ADM",
+  "desc": "POST route B",
+  "expected": [
+   200,
+   201
+  ],
+  "actual": 201,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-105d",
+  "area": "ADM",
+  "desc": "F-02: PUT route rename to existing name -> 400",
+  "expected": 400,
+  "actual": 400,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-105m",
+  "area": "ADM",
+  "desc": "PUT route rename to free name",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-105e",
+  "area": "ADM",
+  "desc": "POST stop on route B",
+  "expected": [
+   200,
+   201
+  ],
+  "actual": 201,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-105f",
+  "area": "ADM",
+  "desc": "F-02: POST duplicate stop (same route+name) -> 400",
+  "expected": 400,
+  "actual": 400,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-105g",
+  "area": "ADM",
+  "desc": "POST second stop on route B",
+  "expected": [
+   200,
+   201
+  ],
+  "actual": 201,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-105h",
+  "area": "ADM",
+  "desc": "F-02: PUT stop rename to sibling name -> 400",
+  "expected": 400,
+  "actual": 400,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-105i",
+  "area": "ADM",
+  "desc": "DELETE second stop",
+  "expected": [
+   200,
+   204
+  ],
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-105j",
+  "area": "ADM",
+  "desc": "DELETE route B after stops removed",
+  "expected": [
+   200,
+   204
+  ],
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-106",
+  "area": "ADM",
+  "desc": "POST transport allocation (fresh)",
+  "expected": [
+   200,
+   201
+  ],
+  "actual": 201,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-106b",
+  "area": "ADM",
+  "desc": "F-02: POST duplicate transport allocation -> 400",
+  "expected": 400,
+  "actual": 400,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-107",
+  "area": "ADM",
+  "desc": "GET transport allocations",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-108",
+  "area": "ADM",
+  "desc": "GET library books",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": "len=0"
+ },
+ {
+  "id": "ADM-109",
+  "area": "ADM",
+  "desc": "POST library book",
+  "expected": [
+   200,
+   201
+  ],
+  "actual": 201,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-110",
+  "area": "ADM",
+  "desc": "GET library copies",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-115",
+  "area": "ADM",
+  "desc": "DELETE library book",
+  "expected": [
+   200,
+   204
+  ],
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-116",
+  "area": "ADM",
+  "desc": "GET timetable slots",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-117",
+  "area": "ADM",
+  "desc": "POST timetable slot",
+  "expected": [
+   200,
+   201
+  ],
+  "actual": 201,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-118",
+  "area": "ADM",
+  "desc": "POST duplicate timetable slot",
+  "expected": 400,
+  "actual": 400,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-119",
+  "area": "ADM",
+  "desc": "DELETE timetable slot",
+  "expected": [
+   200,
+   204
+  ],
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-120",
+  "area": "ADM",
+  "desc": "GET staff departments",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-120b",
+  "area": "ADM",
+  "desc": "POST department",
+  "expected": [
+   200,
+   201
+  ],
+  "actual": 201,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-120c",
+  "area": "ADM",
+  "desc": "F-02: POST duplicate department -> 400",
+  "expected": 400,
+  "actual": 400,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-120g",
+  "area": "ADM",
+  "desc": "POST department 2",
+  "expected": [
+   200,
+   201
+  ],
+  "actual": 201,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-120d",
+  "area": "ADM",
+  "desc": "F-02: PUT department rename to existing -> 400",
+  "expected": 400,
+  "actual": 400,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-120e",
+  "area": "ADM",
+  "desc": "DELETE department 2",
+  "expected": [
+   200,
+   204
+  ],
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-120f",
+  "area": "ADM",
+  "desc": "DELETE department",
+  "expected": [
+   200,
+   204
+  ],
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-121",
+  "area": "ADM",
+  "desc": "POST staff leave",
+  "expected": [
+   200,
+   201
+  ],
+  "actual": 201,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-122",
+  "area": "ADM",
+  "desc": "PATCH review leave",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-123",
+  "area": "ADM",
+  "desc": "GET holidays",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": "len=0"
+ },
+ {
+  "id": "ADM-124",
+  "area": "ADM",
+  "desc": "POST holiday",
+  "expected": [
+   200,
+   201
+  ],
+  "actual": 201,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-124d",
+  "area": "ADM",
+  "desc": "POST second holiday (different date)",
+  "expected": [
+   200,
+   201
+  ],
+  "actual": 201,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-124e",
+  "area": "ADM",
+  "desc": "F-06: PUT holiday colliding (title+date) -> 400",
+  "expected": 400,
+  "actual": 400,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-124f",
+  "area": "ADM",
+  "desc": "DELETE second holiday",
+  "expected": [
+   200,
+   204
+  ],
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-124b",
+  "area": "ADM",
+  "desc": "F-06: POST duplicate holiday",
+  "expected": 400,
+  "actual": 400,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-124c",
+  "area": "ADM",
+  "desc": "DELETE holiday",
+  "expected": [
+   200,
+   204
+  ],
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-130",
+  "area": "ADM",
+  "desc": "GET payroll summary",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-131",
+  "area": "ADM",
+  "desc": "POST payroll run",
+  "expected": [
+   200,
+   201
+  ],
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-132",
+  "area": "ADM",
+  "desc": "GET payroll history (teacher)",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": "len=1"
+ },
+ {
+  "id": "ADM-133",
+  "area": "ADM",
+  "desc": "GET payroll ledger (teacher)",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": "len=1"
+ },
+ {
+  "id": "ADM-134",
+  "area": "ADM",
+  "desc": "POST payroll payout (amount<=balance ok; 400=balance guard)",
+  "expected": [
+   200,
+   201,
+   400
+  ],
+  "actual": 201,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-135",
+  "area": "ADM",
+  "desc": "POST payroll adjustment (BONUS)",
+  "expected": [
+   200,
+   201
+  ],
+  "actual": 201,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-136",
+  "area": "ADM",
+  "desc": "GET ledger after payout/bonus",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": "len=3"
+ },
+ {
+  "id": "ADM-137",
+  "area": "ADM",
+  "desc": "PUT payroll history status (valid)",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-137b",
+  "area": "ADM",
+  "desc": "PUT payroll history invalid status -> 422",
+  "expected": 422,
+  "actual": 422,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-139",
+  "area": "ADM",
+  "desc": "DELETE payroll history -> 405 (no endpoint)",
+  "expected": 405,
+  "actual": 405,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-138",
+  "area": "ADM",
+  "desc": "PUT payroll ledger",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-140",
+  "area": "ADM",
+  "desc": "DELETE payroll ledger -> 405 (no endpoint)",
+  "expected": 405,
+  "actual": 405,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-145",
+  "area": "ADM",
+  "desc": "GET fee-structures",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": "len=2"
+ },
+ {
+  "id": "ADM-146",
+  "area": "ADM",
+  "desc": "POST duplicate fee-structure (cs2)",
+  "expected": 400,
+  "actual": 400,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-147",
+  "area": "ADM",
+  "desc": "PUT fee-structure",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-147b",
+  "area": "ADM",
+  "desc": "PUT fee-structure revert",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-148",
+  "area": "ADM",
+  "desc": "GET fee-adjustments",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": "len=0"
+ },
+ {
+  "id": "ADM-149",
+  "area": "ADM",
+  "desc": "POST fee-adjustment (user-created)",
+  "expected": [
+   200,
+   201
+  ],
+  "actual": 201,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-152",
+  "area": "ADM",
+  "desc": "auto-generated monthly adjustment (SKIP: none exist)",
+  "expected": true,
+  "actual": true,
+  "ok": true,
+  "extra": "no auto rows to lock-test"
+ },
+ {
+  "id": "ADM-153",
+  "area": "ADM",
+  "desc": "GET fees status-dashboard",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-154",
+  "area": "ADM",
+  "desc": "GET fees receipts",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-160",
+  "area": "ADM",
+  "desc": "POST gallery album",
+  "expected": [
+   200,
+   201
+  ],
+  "actual": 201,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-165",
+  "area": "ADM",
+  "desc": "GET dashboard stats",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-166",
+  "area": "ADM",
+  "desc": "GET dashboard attendance-report",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "ADM-167",
+  "area": "ADM",
+  "desc": "GET dashboard fee-collection-report",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "RBAC-04",
+  "area": "ADM",
+  "desc": "admin token on student portal -> 403",
+  "expected": 403,
+  "actual": 403,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "RBAC-05",
+  "area": "ADM",
+  "desc": "FEE_ADMIN on students list -> 403",
+  "expected": 403,
+  "actual": 403,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "RBAC-06",
+  "area": "ADM",
+  "desc": "LIB_ADMIN on students list -> 403",
+  "expected": 403,
+  "actual": 403,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "TCH-01",
+  "area": "TCH",
+  "desc": "GET teacher profile",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "TCH-02",
+  "area": "TCH",
+  "desc": "GET my-class-sections",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": "len=1"
+ },
+ {
+  "id": "TCH-03",
+  "area": "TCH",
+  "desc": "GET my-classroom",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": "len=1"
+ },
+ {
+  "id": "TCH-04",
+  "area": "TCH",
+  "desc": "GET my-subjects",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": "len=1"
+ },
+ {
+  "id": "TCH-05",
+  "area": "TCH",
+  "desc": "POST attendance (cs2, enr1)",
+  "expected": 201,
+  "actual": 201,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "TCH-05b",
+  "area": "TCH",
+  "desc": "POST duplicate attendance row (upsert -> 200)",
+  "expected": [
+   200,
+   201
+  ],
+  "actual": 201,
+  "ok": true,
+  "extra": "upsert semantics: second identical POST updates existing row"
+ },
+ {
+  "id": "TCH-06",
+  "area": "TCH",
+  "desc": "GET classroom attendance history",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "TCH-07",
+  "area": "TCH",
+  "desc": "GET teacher exam schedules",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": "sched=1"
+ },
+ {
+  "id": "TCH-08",
+  "area": "TCH",
+  "desc": "POST grades (within max_marks)",
+  "expected": [
+   200,
+   201
+  ],
+  "actual": 201,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "TCH-08b",
+  "area": "TCH",
+  "desc": "POST duplicate grade row (upsert -> 200)",
+  "expected": [
+   200,
+   201
+  ],
+  "actual": 201,
+  "ok": true,
+  "extra": "upsert semantics: second identical POST updates existing row"
+ },
+ {
+  "id": "TCH-09",
+  "area": "TCH",
+  "desc": "POST grades above max_marks -> 400 expected",
+  "expected": 400,
+  "actual": 201,
+  "ok": false,
+  "extra": "FINDING if 200 (no max-mark validation)"
+ },
+ {
+  "id": "TCH-10",
+  "area": "TCH",
+  "desc": "POST diary entry",
+  "expected": [
+   200,
+   201
+  ],
+  "actual": 201,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "TCH-11",
+  "area": "TCH",
+  "desc": "GET diary history",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "TCH-12",
+  "area": "TCH",
+  "desc": "GET teacher exam terms",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "TCH-13",
+  "area": "TCH",
+  "desc": "GET report-card own-section enrollment",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "TCH-14",
+  "area": "TCH",
+  "desc": "GET performance-history own-section enrollment",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "TCH-15",
+  "area": "TCH",
+  "desc": "IDOR: report-card OTHER-section enrollment -> 403 expected",
+  "expected": 403,
+  "actual": 403,
+  "ok": true,
+  "extra": "FINDING if 200 (teacher reads any student)"
+ },
+ {
+  "id": "TCH-16",
+  "area": "TCH",
+  "desc": "IDOR: perf-history OTHER-section enrollment -> 403 expected",
+  "expected": 403,
+  "actual": 403,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "TCH-16b",
+  "area": "TCH",
+  "desc": "IDOR: grades OTHER-section enrollment -> 403 expected",
+  "expected": 403,
+  "actual": 403,
+  "ok": true,
+  "extra": "FINDING if 200 (teacher grades any student)"
+ },
+ {
+  "id": "TCH-17",
+  "area": "TCH",
+  "desc": "F-03: ADMIN-granted teacher reads OTHER-section enrollment -> 403",
+  "expected": 403,
+  "actual": 403,
+  "ok": true,
+  "extra": "role=ADMIN"
+ },
+ {
+  "id": "TCH-18",
+  "area": "TCH",
+  "desc": "SUPER_ADMIN-granted teacher reads OTHER-section -> 200 (bypass)",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": "role=ADMIN"
+ },
+ {
+  "id": "RBAC-02",
+  "area": "TCH",
+  "desc": "teacher token on admin students -> 403",
+  "expected": 403,
+  "actual": 403,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "XR-04",
+  "area": "TCH",
+  "desc": "admin (non-teacher) on teacher route -> 403",
+  "expected": 403,
+  "actual": 403,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "TCH-99",
+  "area": "TCH",
+  "desc": "cleanup temp cs1 enrollment",
+  "expected": [
+   200,
+   204
+  ],
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "STD-00",
+  "area": "STD",
+  "desc": "student token acquired",
+  "expected": true,
+  "actual": true,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "STD-01",
+  "area": "STD",
+  "desc": "GET student profile",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "STD-02",
+  "area": "STD",
+  "desc": "GET my-enrollments",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": "len=2"
+ },
+ {
+  "id": "STD-03",
+  "area": "STD",
+  "desc": "GET fees statement",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "STD-04",
+  "area": "STD",
+  "desc": "GET fees ledger",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "STD-05",
+  "area": "STD",
+  "desc": "GET attendance",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "STD-06",
+  "area": "STD",
+  "desc": "GET attendance history",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "STD-07",
+  "area": "STD",
+  "desc": "GET report-card",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "STD-08",
+  "area": "STD",
+  "desc": "GET my-performance-logs",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "RBAC-01",
+  "area": "STD",
+  "desc": "student token on admin route -> 403",
+  "expected": 403,
+  "actual": 403,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "STD-09",
+  "area": "STD",
+  "desc": "student token on teacher route -> 403",
+  "expected": 403,
+  "actual": 403,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "PRT-00",
+  "area": "PRT",
+  "desc": "parent token acquired",
+  "expected": true,
+  "actual": true,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "PRT-01",
+  "area": "PRT",
+  "desc": "GET my-children",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": "len=1"
+ },
+ {
+  "id": "PRT-02",
+  "area": "PRT",
+  "desc": "GET child profile",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "PRT-03",
+  "area": "PRT",
+  "desc": "GET child attendance",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "PRT-04",
+  "area": "PRT",
+  "desc": "GET child fees",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "PRT-05",
+  "area": "PRT",
+  "desc": "GET child notices",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "PRT-06",
+  "area": "PRT",
+  "desc": "GET child report-card",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "PRT-07",
+  "area": "PRT",
+  "desc": "GET child timetable",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "PRT-08",
+  "area": "PRT",
+  "desc": "GET child transport",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "RBAC-03",
+  "area": "PRT",
+  "desc": "parent token on admin route -> 403",
+  "expected": 403,
+  "actual": 403,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "PRT-09",
+  "area": "PRT",
+  "desc": "parent token on student portal -> 403",
+  "expected": 403,
+  "actual": 403,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "XR-01",
+  "area": "XR",
+  "desc": "no token student portal -> 401",
+  "expected": 401,
+  "actual": 401,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "XR-02",
+  "area": "XR",
+  "desc": "no token teacher route -> 401",
+  "expected": 401,
+  "actual": 401,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "XR-03",
+  "area": "XR",
+  "desc": "no token parent route -> 401",
+  "expected": 401,
+  "actual": 401,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "XR-05",
+  "area": "XR",
+  "desc": "admin token own admin route -> 200",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "FEE-01",
+  "area": "FEE",
+  "desc": "POST trigger-monthly-fees",
+  "expected": [
+   200,
+   201
+  ],
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "FEE-02",
+  "area": "FEE",
+  "desc": "GET fees status-dashboard (post-trigger)",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": "entries=1"
+ },
+ {
+  "id": "FEE-03",
+  "area": "FEE",
+  "desc": "collect-fee full pay (2026-10)",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": "body={'status': 'success', 'message': 'Fees collected for 2026-10-01', 'receipt_number': 'RCP-2026-1D7EB3', 'total_due': 1400"
+ },
+ {
+  "id": "FEE-04",
+  "area": "FEE",
+  "desc": "collect-fee duplicate full pay -> 400",
+  "expected": 400,
+  "actual": 400,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "FEE-05",
+  "area": "FEE",
+  "desc": "collect-fee partial pay (2026-11)",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "FEE-06",
+  "area": "FEE",
+  "desc": "collect-fee overpay on partial month -> 400 expected",
+  "expected": 400,
+  "actual": 400,
+  "ok": true,
+  "extra": "FINDING if 200 (overpayment accepted)"
+ },
+ {
+  "id": "FEE-07",
+  "area": "FEE",
+  "desc": "receipt exists for 2026-10",
+  "expected": true,
+  "actual": true,
+  "ok": true,
+  "extra": "receipts=2"
+ },
+ {
+  "id": "FEE-08",
+  "area": "FEE",
+  "desc": "collect-fee nonexistent student -> 404",
+  "expected": 404,
+  "actual": 404,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "FEE-09",
+  "area": "FEE",
+  "desc": "FEE_ADMIN custom role can collect (fee:write)",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "PUB-00",
+  "area": "PUB",
+  "desc": "GET / root info",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "PUB-01",
+  "area": "PUB",
+  "desc": "POST admissions apply (valid)",
+  "expected": [
+   200,
+   201
+  ],
+  "actual": 201,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "PUB-02",
+  "area": "PUB",
+  "desc": "POST admissions apply (empty body) -> 422",
+  "expected": 422,
+  "actual": 422,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "PUB-03",
+  "area": "PUB",
+  "desc": "GET admin applications (admin)",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": "len=3"
+ },
+ {
+  "id": "PUB-04",
+  "area": "PUB",
+  "desc": "PATCH review APPLIED->UNDER_REVIEW",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "PUB-04b",
+  "area": "PUB",
+  "desc": "PATCH review UNDER_REVIEW->ACCEPTED",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "PUB-05",
+  "area": "PUB",
+  "desc": "POST enroll accepted application",
+  "expected": [
+   200,
+   201
+  ],
+  "actual": 201,
+  "ok": true,
+  "extra": "body={'id': '392107d5-b17c-4edd-91f9-bf1088ee12f9', 'applicant_name': 'SQL App A', 'parent_phone': '11111"
+ },
+ {
+  "id": "PUB-06",
+  "area": "PUB",
+  "desc": "PATCH cancel ENROLLED app -> 400",
+  "expected": 400,
+  "actual": 400,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "PUB-07",
+  "area": "PUB",
+  "desc": "F-07: PATCH cancel ACCEPTED app -> WITHDRAWN",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "PUB-15a",
+  "area": "PUB",
+  "desc": "F-07: cancel APPLIED app -> WITHDRAWN",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "PUB-15b",
+  "area": "PUB",
+  "desc": "F-07: cancel UNDER_REVIEW app -> WITHDRAWN",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "PUB-15c",
+  "area": "PUB",
+  "desc": "F-07: cancel WAITLISTED app -> WITHDRAWN",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "PUB-15d",
+  "area": "PUB",
+  "desc": "PATCH cancel nonexistent app -> 404",
+  "expected": 404,
+  "actual": 404,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "PUB-08",
+  "area": "PUB",
+  "desc": "admissions hammer -> 429 appears",
+  "expected": true,
+  "actual": true,
+  "ok": true,
+  "extra": "codes=[422, 422, 422, 429, 429]"
+ },
+ {
+  "id": "PUB-09",
+  "area": "PUB",
+  "desc": "GET gallery public feed",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": "len=1"
+ },
+ {
+  "id": "PUB-14",
+  "area": "PUB",
+  "desc": "GET gallery public feed after upload",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ }
+]

@@ -18,10 +18,17 @@ from fastapi import (
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update, delete, func
 from sqlalchemy.orm import selectinload
+from sqlalchemy.exc import IntegrityError
 
 from config.database import get_async_db
-from config.security import hash_password
-from app.api.dependencies import require_admin, require_any_staff, require_permission, get_current_user
+from config.security import hash_password, validate_password_strength
+from app.api.dependencies import (
+    require_admin,
+    require_any_staff,
+    require_permission,
+    require_super_admin,
+    get_current_user,
+)
 from app.models.base import Base
 
 from app.models.user import (
@@ -67,6 +74,7 @@ from app.models.teacher_assign import TeacherClassAssignment, TeacherSubjectAssi
 from app.schemas.user import (
     AdminCreate,
     AdminResponse,
+    AdminUpdate,
     TeacherCreate,
     TeacherUpdate,
     TeacherResponse,
@@ -78,14 +86,19 @@ from app.schemas.academic import (
     AcademicSessionUpdate,
     AcademicSessionResponse,
     ClassCreate,
+    ClassUpdate,
     ClassResponse,
     SectionCreate,
+    SectionUpdate,
     SectionResponse,
     SubjectCreate,
+    SubjectUpdate,
     SubjectResponse,
     ClassSectionCreate,
+    ClassSectionUpdate,
     ClassSectionResponse,
     ClassSubjectCreate,
+    ClassSubjectUpdate,
     ClassSubjectResponse,
     EnrollmentCreate,
     EnrollmentUpdate,
@@ -110,10 +123,14 @@ from app.schemas.accounting import (
     MonthlyFeeStatusResponse,
     FeePaymentRequest,
     FeeAdjustmentRequest,
+    FeeAdjustmentUpdate,
+    FeeAdjustmentResponse,
     FeeReceiptResponse,
     SalaryPayoutRequest,
     SalaryAdjustmentRequest,
     SalaryLedgerEntryResponse,
+    SalaryLedgerUpdate,
+    SalaryHistoryUpdate,
     TeacherSalaryStatusResponse,
     SalaryHistoryResponse,
 )
@@ -131,6 +148,99 @@ router = APIRouter(
 
 DOCS_STORAGE_DIR = "storage/documents"
 GALLERY_STORAGE_DIR = "storage/gallery/public"
+
+# ---------------------------------------------------------------------------
+# Gallery upload policy (AGENTS.md "File Uploads" known issue)
+# ---------------------------------------------------------------------------
+# Content types -> canonical, server-controlled extension.  The extension is
+# derived from the *declared* MIME type, never from the client filename.
+ALLOWED_IMAGE_CONTENT_TYPES = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/webp": ".webp",
+    "image/gif": ".gif",
+}
+ALLOWED_VIDEO_CONTENT_TYPES = {
+    "video/mp4": ".mp4",
+    "video/webm": ".webm",
+    "video/quicktime": ".mov",
+}
+# WebP uses a RIFF container; both spill their format tag within the first
+# 12 bytes, so the same signature check covers both.
+MAX_IMAGE_UPLOAD_BYTES = 10 * 1024 * 1024      # 10 MB
+MAX_VIDEO_UPLOAD_BYTES = 100 * 1024 * 1024     # 100 MB
+MAGIC_CHECK_BYTES = 12
+
+
+def _canonical_extension(content_type: str) -> str | None:
+    """Map a declared media type to a whitelisted extension.
+
+    Returns None for anything not explicitly allowed (unknown extension,
+    HTML, SVG, executables, etc.).
+    """
+    norm = (content_type or "").split(";")[0].strip().lower()
+    return (
+        ALLOWED_IMAGE_CONTENT_TYPES.get(norm)
+        or ALLOWED_VIDEO_CONTENT_TYPES.get(norm)
+    )
+
+
+def _matches_magic_number(data: bytes, content_type: str) -> bool:
+    """Minimal signature check: PNG / JPEG / GIF / WebP / MP4 / WebM / MOV.
+
+    Not a full file sniff, but blocks trivial content-type spoofing where a
+    client uploads HTML/script bytes labeled as an image.
+    """
+    head = data[:MAGIC_CHECK_BYTES]
+    norm = (content_type or "").split(";")[0].strip().lower()
+    if norm in ("image/png",):
+        return head.startswith(b"\x89PNG\r\n\x1a\n")
+    if norm in ("image/jpeg",):
+        return head.startswith(b"\xff\xd8\xff")
+    if norm in ("image/gif",):
+        return head.startswith(b"GIF87a") or head.startswith(b"GIF89a")
+    if norm in ("image/webp",):
+        return len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP"
+    if norm in ("video/mp4", "video/quicktime"):
+        # ftyp box at offset 4 covers mp4/mov variants.
+        return len(head) >= 12 and head[4:8] == b"ftyp"
+    if norm in ("video/webm",):
+        return len(head) >= 4 and head[:4] == b"\x1a\x45\xdf\xa3"
+    return False
+
+
+async def _read_upload_limited(file: UploadFile, max_bytes: int) -> bytes:
+    """Read an UploadFile without letting it exceed `max_bytes`."""
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await file.read(1024 * 1024)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail="File too large",
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _safe_storage_path(directory: str, filename: str) -> str:
+    """Join `directory` + `filename` ensuring the result stays inside dir.
+
+    `filename` is always server-generated ({uuid}.{ext}), but this is a cheap
+    defense-in-depth guard against path traversal should that ever change.
+    """
+    filename = os.path.basename(filename)
+    resolved_dir = os.path.realpath(directory)
+    candidate = os.path.join(directory, filename)
+    resolved_candidate = os.path.realpath(candidate)
+    prefix = resolved_dir + os.sep
+    if not (resolved_candidate == resolved_dir or resolved_candidate.startswith(prefix)):
+        raise HTTPException(status_code=400, detail="Invalid file path")
+    return candidate
 
 
 # =============================================================================
@@ -194,6 +304,31 @@ async def update_academic_session(session_id: int, payload: AcademicSessionUpdat
     await db.commit()
     await db.refresh(session)
     return session
+
+
+@router.delete("/academic-sessions/{session_id}", status_code=200, dependencies=[Depends(require_permission("academic:write"))])
+async def delete_academic_session(session_id: int, db: AsyncSession = Depends(get_async_db)):
+    session = await db.get(AcademicSession, session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Academic session not found")
+    if session.is_current:
+        raise HTTPException(status_code=400, detail="Cannot delete the current academic session")
+    enrollments = (await db.execute(
+        select(StudentAcademicEnrollment.id)
+        .join(ClassSection, ClassSection.id == StudentAcademicEnrollment.class_section_id)
+        .where(ClassSection.academic_session_id == session_id)
+        .limit(1)
+    )).scalar_one_or_none()
+    if enrollments:
+        raise HTTPException(status_code=400, detail="Cannot delete academic session with enrollments")
+    sections = (await db.execute(
+        select(ClassSection.id).where(ClassSection.academic_session_id == session_id).limit(1)
+    )).scalar_one_or_none()
+    if sections:
+        raise HTTPException(status_code=400, detail="Academic session has class sections; delete or reassign them first")
+    await db.delete(session)
+    await db.commit()
+    return {"status": "success", "message": "Academic session deleted"}
 
 
 @router.post("/classes", response_model=ClassResponse, status_code=201, dependencies=[Depends(require_permission("academic:write"))])
@@ -310,12 +445,191 @@ async def list_class_subjects(
     return (await db.execute(query.order_by(ClassSubject.id))).scalars().all()
 
 
+# --- Academic CRUD updates / deletes (id-based) --------------------------------
+
+@router.put("/classes/{class_id}", response_model=ClassResponse, dependencies=[Depends(require_permission("academic:write"))])
+async def update_class(class_id: int, payload: ClassUpdate, db: AsyncSession = Depends(get_async_db)):
+    cls = await db.get(Class, class_id)
+    if not cls:
+        raise HTTPException(status_code=404, detail="Class not found")
+    for k, v in payload.model_dump(exclude_unset=True).items():
+        if v is not None:
+            setattr(cls, k, v)
+    if payload.class_name:
+        dup = (await db.execute(select(Class).where(Class.class_name == payload.class_name, Class.id != class_id))).scalar_one_or_none()
+        if dup:
+            raise HTTPException(status_code=400, detail="Class name already exists")
+    await db.commit()
+    await db.refresh(cls)
+    return cls
+
+
+@router.delete("/classes/{class_id}", status_code=200, dependencies=[Depends(require_permission("academic:write"))])
+async def delete_class(class_id: int, db: AsyncSession = Depends(get_async_db)):
+    cls = await db.get(Class, class_id)
+    if not cls:
+        raise HTTPException(status_code=404, detail="Class not found")
+    in_use = (await db.execute(select(ClassSection.id).where(ClassSection.class_id == class_id).limit(1))).scalar_one_or_none()
+    if in_use:
+        raise HTTPException(status_code=400, detail="Class is referenced by class sections; reassign or delete those first")
+    app_used = (await db.execute(select(StudentApplication.id).where(StudentApplication.applied_class_id == class_id).limit(1))).scalar_one_or_none()
+    if app_used:
+        raise HTTPException(status_code=400, detail="Class is referenced by admission applications; cannot delete")
+    await db.delete(cls)
+    await db.commit()
+    return {"status": "success", "message": "Class deleted"}
+
+
+@router.put("/sections/{section_id}", response_model=SectionResponse, dependencies=[Depends(require_permission("academic:write"))])
+async def update_section(section_id: int, payload: SectionUpdate, db: AsyncSession = Depends(get_async_db)):
+    section = await db.get(Section, section_id)
+    if not section:
+        raise HTTPException(status_code=404, detail="Section not found")
+    if payload.section_name:
+        dup = (await db.execute(select(Section).where(Section.section_name == payload.section_name, Section.id != section_id))).scalar_one_or_none()
+        if dup:
+            raise HTTPException(status_code=400, detail="Section already exists")
+        section.section_name = payload.section_name
+    await db.commit()
+    await db.refresh(section)
+    return section
+
+
+@router.delete("/sections/{section_id}", status_code=200, dependencies=[Depends(require_permission("academic:write"))])
+async def delete_section(section_id: int, db: AsyncSession = Depends(get_async_db)):
+    section = await db.get(Section, section_id)
+    if not section:
+        raise HTTPException(status_code=404, detail="Section not found")
+    in_use = (await db.execute(select(ClassSection.id).where(ClassSection.section_id == section_id).limit(1))).scalar_one_or_none()
+    if in_use:
+        raise HTTPException(status_code=400, detail="Section is referenced by class sections; reassign or delete those first")
+    await db.delete(section)
+    await db.commit()
+    return {"status": "success", "message": "Section deleted"}
+
+
+@router.put("/subjects/{subject_id}", response_model=SubjectResponse, dependencies=[Depends(require_permission("academic:write"))])
+async def update_subject(subject_id: int, payload: SubjectUpdate, db: AsyncSession = Depends(get_async_db)):
+    subject = await db.get(Subject, subject_id)
+    if not subject:
+        raise HTTPException(status_code=404, detail="Subject not found")
+    data = payload.model_dump(exclude_unset=True)
+    if data.get("subject_code"):
+        dup = (await db.execute(select(Subject).where(Subject.subject_code == data["subject_code"], Subject.id != subject_id))).scalar_one_or_none()
+        if dup:
+            raise HTTPException(status_code=400, detail="Subject code already exists")
+    for k, v in data.items():
+        if v is not None:
+            setattr(subject, k, v)
+    await db.commit()
+    await db.refresh(subject)
+    return subject
+
+
+@router.delete("/subjects/{subject_id}", status_code=200, dependencies=[Depends(require_permission("academic:write"))])
+async def delete_subject(subject_id: int, db: AsyncSession = Depends(get_async_db)):
+    subject = await db.get(Subject, subject_id)
+    if not subject:
+        raise HTTPException(status_code=404, detail="Subject not found")
+    mapped = (await db.execute(select(ClassSubject.id).where(ClassSubject.subject_id == subject_id).limit(1))).scalar_one_or_none()
+    if mapped:
+        raise HTTPException(status_code=400, detail="Subject is mapped to class sections; remove the mappings first")
+    await db.delete(subject)
+    await db.commit()
+    return {"status": "success", "message": "Subject deleted"}
+
+
+@router.put("/class-sections/{cs_id}", response_model=ClassSectionResponse, dependencies=[Depends(require_permission("academic:write"))])
+async def update_class_section(cs_id: int, payload: ClassSectionUpdate, db: AsyncSession = Depends(get_async_db)):
+    cs = await db.get(ClassSection, cs_id)
+    if not cs:
+        raise HTTPException(status_code=404, detail="Class section not found")
+    data = payload.model_dump(exclude_unset=True)
+    for model, fid in [(AcademicSession, data.get("academic_session_id")), (Class, data.get("class_id")), (Section, data.get("section_id"))]:
+        if fid is not None and not await db.get(model, fid):
+            raise HTTPException(status_code=404, detail=f"{model.__name__} not found")
+    if "academic_session_id" in data or "class_id" in data or "section_id" in data:
+        dup = (await db.execute(
+            select(ClassSection).where(
+                ClassSection.academic_session_id == data.get("academic_session_id", cs.academic_session_id),
+                ClassSection.class_id == data.get("class_id", cs.class_id),
+                ClassSection.section_id == data.get("section_id", cs.section_id),
+                ClassSection.id != cs_id,
+            )
+        )).scalar_one_or_none()
+        if dup:
+            raise HTTPException(status_code=400, detail="Class section already exists for this session")
+    for k, v in data.items():
+        if v is not None:
+            setattr(cs, k, v)
+    await db.commit()
+    await db.refresh(cs)
+    return cs
+
+
+@router.delete("/class-sections/{cs_id}", status_code=200, dependencies=[Depends(require_permission("academic:write"))])
+async def delete_class_section(cs_id: int, db: AsyncSession = Depends(get_async_db)):
+    cs = await db.get(ClassSection, cs_id)
+    if not cs:
+        raise HTTPException(status_code=404, detail="Class section not found")
+    has_enrollments = (await db.execute(select(StudentAcademicEnrollment.id).where(StudentAcademicEnrollment.class_section_id == cs_id).limit(1))).scalar_one_or_none()
+    if has_enrollments:
+        raise HTTPException(status_code=400, detail="Class section has student enrollments; deactivate enrollments first")
+    has_subjects = (await db.execute(select(ClassSubject.id).where(ClassSubject.class_section_id == cs_id).limit(1))).scalar_one_or_none()
+    if has_subjects:
+        raise HTTPException(status_code=400, detail="Class section has subject mappings; remove the mappings first")
+    await db.delete(cs)
+    await db.commit()
+    return {"status": "success", "message": "Class section deleted"}
+
+
+@router.put("/class-subjects/{cs_id}", response_model=ClassSubjectResponse, dependencies=[Depends(require_permission("academic:write"))])
+async def update_class_subject(cs_id: int, payload: ClassSubjectUpdate, db: AsyncSession = Depends(get_async_db)):
+    mapping = await db.get(ClassSubject, cs_id)
+    if not mapping:
+        raise HTTPException(status_code=404, detail="Class subject mapping not found")
+    data = payload.model_dump(exclude_unset=True)
+    for model, fid in [(ClassSection, data.get("class_section_id")), (Subject, data.get("subject_id"))]:
+        if fid is not None and not await db.get(model, fid):
+            raise HTTPException(status_code=404, detail=f"{model.__name__} not found")
+    if "class_section_id" in data or "subject_id" in data:
+        dup = (await db.execute(
+            select(ClassSubject).where(
+                ClassSubject.class_section_id == data.get("class_section_id", mapping.class_section_id),
+                ClassSubject.subject_id == data.get("subject_id", mapping.subject_id),
+                ClassSubject.id != cs_id,
+            )
+        )).scalar_one_or_none()
+        if dup:
+            raise HTTPException(status_code=400, detail="Subject already mapped to this class section")
+    for k, v in data.items():
+        if v is not None:
+            setattr(mapping, k, v)
+    await db.commit()
+    await db.refresh(mapping)
+    return mapping
+
+
+@router.delete("/class-subjects/{cs_id}", status_code=200, dependencies=[Depends(require_permission("academic:write"))])
+async def delete_class_subject(cs_id: int, db: AsyncSession = Depends(get_async_db)):
+    mapping = await db.get(ClassSubject, cs_id)
+    if not mapping:
+        raise HTTPException(status_code=404, detail="Class subject mapping not found")
+    scheduled = (await db.execute(select(ExamSchedule.id).where(ExamSchedule.class_subject_id == cs_id).limit(1))).scalar_one_or_none()
+    if scheduled:
+        raise HTTPException(status_code=400, detail="Exam schedules reference this mapping; delete the schedules first")
+    await db.delete(mapping)
+    await db.commit()
+    return {"status": "success", "message": "Class subject mapping deleted"}
+
+
 # =============================================================================
 # Onboarding (Admin / Teacher / Student)
 # =============================================================================
 
 @router.post("/admins", response_model=AdminResponse, status_code=201, dependencies=[Depends(require_admin)])
 async def onboard_admin(payload: AdminCreate, db: AsyncSession = Depends(get_async_db)):
+    validate_password_strength(payload.password)
     email_exists = await db.execute(select(User).where(User.email == payload.email))
     if email_exists.scalar_one_or_none():
         raise HTTPException(status_code=400, detail="Email already registered")
@@ -353,8 +667,162 @@ async def onboard_admin(payload: AdminCreate, db: AsyncSession = Depends(get_asy
     )
 
 
+@router.get("/admins", response_model=List[AdminResponse], dependencies=[Depends(require_admin)])
+async def list_admins(db: AsyncSession = Depends(get_async_db)):
+    result = await db.execute(select(Admin).options(selectinload(Admin.user)).order_by(Admin.first_name))
+    return [
+        AdminResponse(
+            id=str(a.id),
+            first_name=a.first_name,
+            last_name=a.last_name,
+            designation=a.designation,
+            email=a.user.email if a.user else None,
+            phone_number=a.user.phone_number if a.user else None,
+            is_active=a.user.is_active if a.user else False,
+        )
+        for a in result.scalars().all()
+    ]
+
+
+@router.get("/admins/{admin_id}", response_model=AdminResponse, dependencies=[Depends(require_admin)])
+async def get_admin(admin_id: UUID, db: AsyncSession = Depends(get_async_db)):
+    admin_id = str(admin_id)
+    result = await db.execute(select(Admin).options(selectinload(Admin.user)).where(Admin.id == admin_id))
+    admin = result.scalar_one_or_none()
+    if not admin:
+        raise HTTPException(status_code=404, detail="Admin not found")
+    return AdminResponse(
+        id=str(admin.id),
+        first_name=admin.first_name,
+        last_name=admin.last_name,
+        designation=admin.designation,
+        email=admin.user.email if admin.user else None,
+        phone_number=admin.user.phone_number if admin.user else None,
+        is_active=admin.user.is_active if admin.user else False,
+    )
+
+
+@router.put("/admins/{admin_id}", response_model=AdminResponse, dependencies=[Depends(require_super_admin)])
+async def update_admin(
+    admin_id: UUID,
+    payload: AdminUpdate,
+    db: AsyncSession = Depends(get_async_db),
+    current_user: User = Depends(get_current_user),
+):
+    admin_id = str(admin_id)
+    result = await db.execute(select(Admin).options(selectinload(Admin.user)).where(Admin.id == admin_id))
+    admin = result.scalar_one_or_none()
+    if not admin:
+        raise HTTPException(status_code=404, detail="Admin not found")
+    if not admin.user:
+        raise HTTPException(status_code=400, detail="Admin record has no linked user account")
+
+    # A SUPER_ADMIN must not rename/re-key their own account through this
+    # endpoint (self-service password/profile changes live elsewhere).
+    if str(current_user.id) == admin_id:
+        raise HTTPException(
+            status_code=400,
+            detail="You cannot modify your own admin account through this endpoint.",
+        )
+
+    data = payload.model_dump(exclude_unset=True)
+    for k in ("first_name", "last_name", "designation"):
+        if data.get(k) is not None:
+            setattr(admin, k, data[k])
+    if data.get("email") is not None:
+        dup = (await db.execute(select(User).where(User.email == data["email"], User.id != admin_id))).scalar_one_or_none()
+        if dup:
+            raise HTTPException(status_code=400, detail="Email already registered")
+        admin.user.email = data["email"]
+    if data.get("phone_number") is not None:
+        dup = (await db.execute(select(User).where(User.phone_number == data["phone_number"], User.id != admin_id))).scalar_one_or_none()
+        if dup:
+            raise HTTPException(status_code=400, detail="Phone number already registered")
+        admin.user.phone_number = data["phone_number"]
+    if data.get("password") is not None:
+        validate_password_strength(data["password"])
+        admin.user.password_hash = hash_password(data["password"])
+    await db.commit()
+    await db.refresh(admin)
+    return AdminResponse(
+        id=str(admin.id),
+        first_name=admin.first_name,
+        last_name=admin.last_name,
+        designation=admin.designation,
+        email=admin.user.email,
+        phone_number=admin.user.phone_number,
+        is_active=admin.user.is_active,
+    )
+
+
+@router.delete("/admins/{admin_id}", response_model=AdminResponse, dependencies=[Depends(require_super_admin)])
+async def deactivate_admin(
+    admin_id: UUID,
+    db: AsyncSession = Depends(get_async_db),
+    current_user: User = Depends(get_current_user),
+):
+    admin_id = str(admin_id)
+    result = await db.execute(select(Admin).options(selectinload(Admin.user)).where(Admin.id == admin_id))
+    admin = result.scalar_one_or_none()
+    if not admin:
+        raise HTTPException(status_code=404, detail="Admin not found")
+
+    # Guard 1: a SUPER_ADMIN must not deactivate their own account.
+    if str(current_user.id) == admin_id:
+        raise HTTPException(
+            status_code=400,
+            detail="You cannot deactivate your own admin account.",
+        )
+
+    # Guard 2: never deactivate the last active SUPER_ADMIN account. This
+    # prevents a single stale/non-rotating credential from locking everyone
+    # out of the governance surface.
+    target_is_super_admin = (
+        await db.execute(
+            select(func.count(UserRole.user_id))
+            .join(Role, Role.id == UserRole.role_id)
+            .where(
+                UserRole.user_id == admin_id,
+                Role.role_name == RoleNameEnum.SUPER_ADMIN.value,
+            )
+        )
+    ).scalar_one() > 0
+    if target_is_super_admin:
+        active_super_admin_count = (
+            await db.execute(
+                select(func.count(User.id))
+                .join(UserRole, UserRole.user_id == User.id)
+                .join(Role, Role.id == UserRole.role_id)
+                .where(
+                    Role.role_name == RoleNameEnum.SUPER_ADMIN.value,
+                    User.is_active.is_(True),
+                )
+            )
+        ).scalar_one()
+        if active_super_admin_count <= 1:
+            raise HTTPException(
+                status_code=400,
+                detail="Cannot deactivate the last active SUPER_ADMIN account.",
+            )
+
+    if admin.user:
+        admin.user.is_active = False
+        await db.commit()
+    await db.refresh(admin)
+    return AdminResponse(
+        id=str(admin.id),
+        first_name=admin.first_name,
+        last_name=admin.last_name,
+        designation=admin.designation,
+        email=admin.user.email if admin.user else None,
+        phone_number=admin.user.phone_number if admin.user else None,
+        is_active=admin.user.is_active if admin.user else False,
+    )
+
+
 @router.post("/teachers", response_model=TeacherResponse, status_code=201, dependencies=[Depends(require_permission("teacher:write"))])
 async def onboard_teacher(payload: TeacherCreate, db: AsyncSession = Depends(get_async_db)):
+    validate_password_strength(payload.password)
     email_exists = await db.execute(select(User).where(User.email == payload.email))
     if email_exists.scalar_one_or_none():
         raise HTTPException(status_code=400, detail="Email already registered")
@@ -442,6 +910,12 @@ async def onboard_student(
             status_code=422,
             detail=f"gender must be one of {sorted(valid_genders)}",
         )
+
+    if password is not None:
+        try:
+            validate_password_strength(password)
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
 
     student = Student(
         admission_number=admission_number,
@@ -593,10 +1067,95 @@ async def update_student(student_id: UUID, payload: StudentUpdate, db: AsyncSess
             if user:
                 user.email = email
     if password:
+        try:
+            validate_password_strength(password)
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
         if student.user_id:
             user = await db.get(User, student.user_id)
             if user:
                 user.password_hash = hash_password(password)
+    await db.commit()
+    await db.refresh(student)
+    return StudentResponse(
+        id=str(student.id),
+        admission_number=student.admission_number,
+        first_name=student.first_name,
+        last_name=student.last_name,
+        date_of_birth=student.date_of_birth,
+        gender=student.gender,
+        father_name=student.father_name,
+        mother_name=student.mother_name,
+        guardian_phone=student.guardian_phone,
+        address=student.address,
+        admission_date=student.admission_date,
+        has_login=bool(student.user_id),
+    )
+
+
+@router.put("/students/{student_id}", response_model=StudentResponse, dependencies=[Depends(require_permission("student:write"))])
+async def put_student(student_id: UUID, payload: StudentUpdate, db: AsyncSession = Depends(get_async_db)):
+    """Proper PUT update for a student (mirrors the legacy POST-based update)."""
+    student_id = str(student_id)
+    student = await db.get(Student, student_id)
+    if not student:
+        raise HTTPException(status_code=404, detail="Student not found")
+    data = payload.model_dump(exclude_unset=True)
+    password = data.pop("password", None)
+    email = data.pop("email", None)
+    for k, v in data.items():
+        setattr(student, k, v)
+    if email:
+        user = await db.get(User, student.user_id) if student.user_id else None
+        if user:
+            user.email = email
+    if password:
+        user = await db.get(User, student.user_id) if student.user_id else None
+        if user:
+            user.password_hash = hash_password(password)
+    await db.commit()
+    await db.refresh(student)
+    return StudentResponse(
+        id=str(student.id),
+        admission_number=student.admission_number,
+        first_name=student.first_name,
+        last_name=student.last_name,
+        date_of_birth=student.date_of_birth,
+        gender=student.gender,
+        father_name=student.father_name,
+        mother_name=student.mother_name,
+        guardian_phone=student.guardian_phone,
+        address=student.address,
+        admission_date=student.admission_date,
+        has_login=bool(student.user_id),
+    )
+
+
+@router.delete("/students/{student_id}", response_model=StudentResponse, dependencies=[Depends(require_permission("student:write"))])
+async def deactivate_student(student_id: UUID, db: AsyncSession = Depends(get_async_db)):
+    """Soft-deactivate a student: cancel active enrollments and disable the login.
+
+    The students table has no `is_active` column and every dependent record
+    (enrollments, fees, grades, receipts) cascades from it, so a hard delete
+    would destroy financial/academic history. This endpoint preserves history
+    while removing the student from active rosters.
+    """
+    student_id = str(student_id)
+    student = await db.get(Student, student_id)
+    if not student:
+        raise HTTPException(status_code=404, detail="Student not found")
+    active_enrollments = (await db.execute(
+        select(StudentAcademicEnrollment).where(
+            StudentAcademicEnrollment.student_id == student_id,
+            StudentAcademicEnrollment.enrollment_status == EnrollmentStatusEnum.ACTIVE.value,
+        )
+    )).scalars().all()
+    for enroll in active_enrollments:
+        enroll.enrollment_status = EnrollmentStatusEnum.CANCELLED.value
+    if student.user_id:
+        user = await db.get(User, student.user_id)
+        if user:
+            user.is_active = False
     await db.commit()
     await db.refresh(student)
     return StudentResponse(
@@ -657,6 +1216,57 @@ async def update_teacher(teacher_id: UUID, payload: TeacherUpdate, db: AsyncSess
         select(Teacher).options(selectinload(Teacher.user)).where(Teacher.id == teacher_id)
     )
     teacher = result.scalar_one()
+    return _teacher_response(teacher, teacher.user)
+
+
+@router.put("/teachers/{teacher_id}", response_model=TeacherResponse, dependencies=[Depends(require_permission("teacher:write"))])
+async def put_teacher(teacher_id: UUID, payload: TeacherUpdate, db: AsyncSession = Depends(get_async_db)):
+    """Proper PUT update for a teacher (mirrors the legacy POST-based update)."""
+    teacher_id = str(teacher_id)
+    result = await db.execute(
+        select(Teacher).options(selectinload(Teacher.user)).where(Teacher.id == teacher_id)
+    )
+    teacher = result.scalar_one_or_none()
+    if not teacher:
+        raise HTTPException(status_code=404, detail="Teacher not found")
+
+    data = payload.model_dump(exclude_unset=True)
+    if "gender" in data and data["gender"] is not None:
+        data["gender"] = data["gender"].value
+    if "status" in data and data["status"] is not None:
+        data["status"] = data["status"].value
+
+    for k, v in data.items():
+        setattr(teacher, k, v)
+
+    await db.commit()
+    result = await db.execute(
+        select(Teacher).options(selectinload(Teacher.user)).where(Teacher.id == teacher_id)
+    )
+    teacher = result.scalar_one()
+    return _teacher_response(teacher, teacher.user)
+
+
+@router.delete("/teachers/{teacher_id}", response_model=TeacherResponse, dependencies=[Depends(require_permission("teacher:write"))])
+async def deactivate_teacher(teacher_id: UUID, db: AsyncSession = Depends(get_async_db)):
+    """Soft-deactivate a teacher: disable login and mark status LEFT.
+
+    The teachers table has no `is_active` column; the login lives on the linked
+    user row. A hard delete would cascade through salary ledger, performance
+    logs and timetable history, so we deactivate and preserve the record.
+    """
+    teacher_id = str(teacher_id)
+    result = await db.execute(
+        select(Teacher).options(selectinload(Teacher.user)).where(Teacher.id == teacher_id)
+    )
+    teacher = result.scalar_one_or_none()
+    if not teacher:
+        raise HTTPException(status_code=404, detail="Teacher not found")
+    teacher.status = TeacherStatusEnum.LEFT
+    if teacher.user:
+        teacher.user.is_active = False
+    await db.commit()
+    await db.refresh(teacher)
     return _teacher_response(teacher, teacher.user)
 
 # =============================================================================
@@ -786,6 +1396,14 @@ async def soft_delete_enrollment(enrollment_id: int, db: AsyncSession = Depends(
     enrollment.enrollment_status = EnrollmentStatusEnum.CANCELLED.value
     await db.commit()
     await db.refresh(enrollment)
+    return enrollment
+
+
+@router.get("/enrollments/{enrollment_id}", response_model=EnrollmentResponse, dependencies=[Depends(require_permission("student:read"))])
+async def get_enrollment(enrollment_id: int, db: AsyncSession = Depends(get_async_db)):
+    enrollment = await db.get(StudentAcademicEnrollment, enrollment_id)
+    if not enrollment:
+        raise HTTPException(status_code=404, detail="Enrollment not found")
     return enrollment
 
 
@@ -930,6 +1548,15 @@ async def create_holiday(payload: HolidayCreate, db: AsyncSession = Depends(get_
     end_date = payload.end_date or payload.start_date
     if end_date < payload.start_date:
         raise HTTPException(status_code=400, detail="end_date cannot be before start_date")
+    dup = (await db.execute(
+        select(Holiday).where(
+            Holiday.academic_session_id == payload.academic_session_id,
+            Holiday.title == payload.title,
+            Holiday.start_date == payload.start_date,
+        )
+    )).scalar_one_or_none()
+    if dup:
+        raise HTTPException(status_code=400, detail="A holiday with this title and date already exists")
     holiday = Holiday(
         academic_session_id=payload.academic_session_id,
         title=payload.title,
@@ -962,6 +1589,16 @@ async def update_holiday(holiday_id: int, payload: HolidayUpdate, db: AsyncSessi
         setattr(holiday, k, v)
     if holiday.end_date < holiday.start_date:
         raise HTTPException(status_code=400, detail="end_date cannot be before start_date")
+    dup = (await db.execute(
+        select(Holiday).where(
+            Holiday.academic_session_id == holiday.academic_session_id,
+            Holiday.title == holiday.title,
+            Holiday.start_date == holiday.start_date,
+            Holiday.id != holiday_id,
+        )
+    )).scalar_one_or_none()
+    if dup:
+        raise HTTPException(status_code=400, detail="A holiday with this title and date already exists")
     await db.commit()
     await db.refresh(holiday)
     return holiday
@@ -1027,6 +1664,14 @@ async def delete_notice(notice_id: int, db: AsyncSession = Depends(get_async_db)
     await db.delete(notice)
     await db.commit()
     return {"status": "success", "message": "Notice deleted"}
+
+
+@router.get("/notices/{notice_id}", response_model=NoticeResponse, dependencies=[Depends(require_permission("notice:read"))])
+async def get_notice(notice_id: int, db: AsyncSession = Depends(get_async_db)):
+    notice = await db.get(SystemNotice, notice_id)
+    if not notice:
+        raise HTTPException(status_code=404, detail="Notice not found")
+    return notice
 
 
 # =============================================================================
@@ -1167,7 +1812,7 @@ async def collect_student_fee(
     fee_query = select(StudentMonthlyFeeStatus).where(
         StudentMonthlyFeeStatus.enrollment_id == enrollment.id,
         StudentMonthlyFeeStatus.month_year == target_month,
-    )
+    ).with_for_update()
     fee = (await db.execute(fee_query)).scalar_one_or_none()
     if not fee:
         # No pre-generated fee record for this month — charge on the fly based
@@ -1201,7 +1846,18 @@ async def collect_student_fee(
             status=FeeStatusEnum.UNPAID.value,
         )
         db.add(fee)
-        await db.flush()
+        try:
+            await db.flush()
+        except IntegrityError:
+            # A concurrent collection (or the monthly cron) created the same
+            # UNIQUE (enrollment_id, month_year) row between our SELECT and
+            # INSERT. Roll back and surface a clean 409 instead of letting the
+            # flush bubble up to the generic 500 handler.
+            await db.rollback()
+            raise HTTPException(
+                status_code=409,
+                detail="A concurrent payment was recorded for this fee. Please verify the latest balance and retry.",
+            )
 
     if FeeStatusEnum(fee.status) == FeeStatusEnum.PAID:
         raise HTTPException(status_code=400, detail="Fees already PAID for this month")
@@ -1244,7 +1900,16 @@ async def collect_student_fee(
         payment_date=date.today(),
     )
     db.add(receipt)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        # A concurrent collection won the race (unique receipt / fee row).
+        # Do not surface DB details — report a clean, retryable conflict.
+        await db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="A concurrent payment was recorded for this fee. Please verify the latest balance and retry.",
+        )
     await db.refresh(fee)
 
     return {
@@ -1389,6 +2054,61 @@ async def apply_fee_adjustment(payload: FeeAdjustmentRequest, db: AsyncSession =
     return {"status": "success", "message": "Fee adjustment recorded"}
 
 
+@router.get("/fee-adjustments", response_model=List[FeeAdjustmentResponse], dependencies=[Depends(require_permission("fee:read"))])
+async def list_fee_adjustments(
+    enrollment_id: Optional[int] = None,
+    db: AsyncSession = Depends(get_async_db),
+):
+    query = select(FeeLedgerAdjustment)
+    if enrollment_id:
+        query = query.where(FeeLedgerAdjustment.enrollment_id == enrollment_id)
+    return (await db.execute(query.order_by(FeeLedgerAdjustment.id.desc()))).scalars().all()
+
+
+@router.get("/fee-adjustments/{adjustment_id}", response_model=FeeAdjustmentResponse, dependencies=[Depends(require_permission("fee:read"))])
+async def get_fee_adjustment(adjustment_id: int, db: AsyncSession = Depends(get_async_db)):
+    adjustment = await db.get(FeeLedgerAdjustment, adjustment_id)
+    if not adjustment:
+        raise HTTPException(status_code=404, detail="Fee adjustment not found")
+    return adjustment
+
+
+@router.put("/fee-adjustments/{adjustment_id}", response_model=FeeAdjustmentResponse, dependencies=[Depends(require_permission("fee:write"))])
+async def update_fee_adjustment(adjustment_id: int, payload: FeeAdjustmentUpdate, db: AsyncSession = Depends(get_async_db)):
+    adjustment = await db.get(FeeLedgerAdjustment, adjustment_id)
+    if not adjustment:
+        raise HTTPException(status_code=404, detail="Fee adjustment not found")
+    if adjustment.reason and adjustment.reason.startswith("Monthly fee collection for"):
+        raise HTTPException(
+            status_code=400,
+            detail="This adjustment was auto-generated by fee collection and cannot be modified",
+        )
+    data = payload.model_dump(exclude_unset=True)
+    if data.get("adjustment_type") is not None:
+        data["adjustment_type"] = data["adjustment_type"].value
+    for k, v in data.items():
+        if v is not None:
+            setattr(adjustment, k, v)
+    await db.commit()
+    await db.refresh(adjustment)
+    return adjustment
+
+
+@router.delete("/fee-adjustments/{adjustment_id}", status_code=200, dependencies=[Depends(require_permission("fee:write"))])
+async def delete_fee_adjustment(adjustment_id: int, db: AsyncSession = Depends(get_async_db)):
+    adjustment = await db.get(FeeLedgerAdjustment, adjustment_id)
+    if not adjustment:
+        raise HTTPException(status_code=404, detail="Fee adjustment not found")
+    if adjustment.reason and adjustment.reason.startswith("Monthly fee collection for"):
+        raise HTTPException(
+            status_code=400,
+            detail="This adjustment was auto-generated by fee collection and cannot be deleted (audit trail)",
+        )
+    await db.delete(adjustment)
+    await db.commit()
+    return {"status": "success", "message": "Fee adjustment deleted"}
+
+
 # =============================================================================
 # Payroll
 # =============================================================================
@@ -1481,6 +2201,39 @@ async def salary_ledger(teacher_id: UUID, db: AsyncSession = Depends(get_async_d
     teacher_id = str(teacher_id)
     query = select(TeacherSalaryLedger).where(TeacherSalaryLedger.teacher_id == teacher_id).order_by(TeacherSalaryLedger.transaction_date.desc())
     return (await db.execute(query)).scalars().all()
+
+
+@router.put("/payroll/ledger/{entry_id}", response_model=SalaryLedgerEntryResponse, dependencies=[Depends(require_permission("payroll:write"))])
+async def update_salary_ledger_entry(entry_id: int, payload: SalaryLedgerUpdate, db: AsyncSession = Depends(get_async_db)):
+    """Update metadata on a salary ledger entry.
+
+    Amount / transaction_type are intentionally immutable: altering them would
+    desynchronize `teachers.unpaid_salary_balance` and break the payroll audit
+    trail. Only transaction_date and description can be corrected.
+    """
+    entry = await db.get(TeacherSalaryLedger, entry_id)
+    if not entry:
+        raise HTTPException(status_code=404, detail="Salary ledger entry not found")
+    for k, v in payload.model_dump(exclude_unset=True).items():
+        if v is not None:
+            setattr(entry, k, v)
+    await db.commit()
+    await db.refresh(entry)
+    return entry
+
+
+@router.put("/payroll/history/{entry_id}", response_model=SalaryHistoryResponse, dependencies=[Depends(require_permission("payroll:write"))])
+async def update_salary_history(entry_id: int, payload: SalaryHistoryUpdate, db: AsyncSession = Depends(get_async_db)):
+    """Adjust the payout_status of a payroll run history row (e.g. mark a
+    generated run as PENDING before it is disbursed)."""
+    entry = await db.get(SalaryHistory, entry_id)
+    if not entry:
+        raise HTTPException(status_code=404, detail="Salary history entry not found")
+    if payload.payout_status is not None:
+        entry.payout_status = payload.payout_status
+    await db.commit()
+    await db.refresh(entry)
+    return entry
 
 
 # =============================================================================
@@ -1610,6 +2363,10 @@ async def enroll_application(app_id: UUID, payload: ApplicationEnrollRequest, db
     user = None
     email = payload.email or app.email
     if email and payload.password:
+        try:
+            validate_password_strength(payload.password)
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
         existing_user = (await db.execute(select(User).where(User.email == email))).scalar_one_or_none()
         if existing_user:
             raise HTTPException(status_code=400, detail="A user with this email already exists")
@@ -1660,6 +2417,35 @@ async def enroll_application(app_id: UUID, payload: ApplicationEnrollRequest, db
     return app
 
 
+@router.patch("/applications/{app_id}/cancel", response_model=StudentApplicationResponse, dependencies=[Depends(require_permission("admission:review"))])
+async def cancel_application(app_id: UUID, db: AsyncSession = Depends(get_async_db)):
+    """Cancel (withdraw) an admission application.
+
+    Mirrors the review state machine: APPLIED, UNDER_REVIEW, WAITLISTED and
+    ACCEPTED applications can be withdrawn (ACCEPTED -> WITHDRAWN is a valid
+    transition per _APP_TRANSITIONS). Terminal states (ENROLLED / REJECTED /
+    WITHDRAWN) cannot be cancelled.
+    """
+    app_id = str(app_id)
+    app = await db.get(StudentApplication, app_id)
+    if not app:
+        raise HTTPException(status_code=404, detail="Application not found")
+    if app.status not in (
+        ApplicationStatusEnum.APPLIED.value,
+        ApplicationStatusEnum.UNDER_REVIEW.value,
+        ApplicationStatusEnum.WAITLISTED.value,
+        ApplicationStatusEnum.ACCEPTED.value,
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Cannot cancel an application in state '{app.status}'. Only APPLIED, UNDER_REVIEW, WAITLISTED or ACCEPTED applications can be withdrawn.",
+        )
+    app.status = ApplicationStatusEnum.WITHDRAWN.value
+    await db.commit()
+    await db.refresh(app)
+    return app
+
+
 # =============================================================================
 # Teacher assignment
 # =============================================================================
@@ -1702,10 +2488,54 @@ async def assign_subject_to_teacher(
         raise HTTPException(status_code=404, detail="Teacher not found")
     if not await db.get(ClassSubject, class_subject_id):
         raise HTTPException(status_code=404, detail="Class subject not found")
+    existing = (await db.execute(
+        select(TeacherSubjectAssignment).where(
+            TeacherSubjectAssignment.teacher_id == teacher_id,
+            TeacherSubjectAssignment.class_subject_id == class_subject_id,
+        )
+    )).scalar_one_or_none()
+    if existing:
+        raise HTTPException(status_code=400, detail="Subject assignment already exists for this teacher")
     assignment = TeacherSubjectAssignment(teacher_id=teacher_id, class_subject_id=class_subject_id)
     db.add(assignment)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(status_code=400, detail="Subject assignment already exists for this teacher")
     return {"status": "success", "message": "Subject assignment saved"}
+
+
+@router.delete("/teachers/{teacher_id}/assign-class/{class_section_id}", status_code=200, dependencies=[Depends(require_permission("teacher:write"))])
+async def remove_class_assignment(teacher_id: UUID, class_section_id: int, db: AsyncSession = Depends(get_async_db)):
+    teacher_id = str(teacher_id)
+    assignment = (await db.execute(
+        select(TeacherClassAssignment).where(
+            TeacherClassAssignment.teacher_id == teacher_id,
+            TeacherClassAssignment.class_section_id == class_section_id,
+        )
+    )).scalar_one_or_none()
+    if not assignment:
+        raise HTTPException(status_code=404, detail="Teacher is not assigned to this class section")
+    await db.delete(assignment)
+    await db.commit()
+    return {"status": "success", "message": "Teacher unassigned from class section"}
+
+
+@router.delete("/teachers/{teacher_id}/assign-subject/{class_subject_id}", status_code=200, dependencies=[Depends(require_permission("teacher:write"))])
+async def remove_subject_assignment(teacher_id: UUID, class_subject_id: int, db: AsyncSession = Depends(get_async_db)):
+    teacher_id = str(teacher_id)
+    assignment = (await db.execute(
+        select(TeacherSubjectAssignment).where(
+            TeacherSubjectAssignment.teacher_id == teacher_id,
+            TeacherSubjectAssignment.class_subject_id == class_subject_id,
+        )
+    )).scalar_one_or_none()
+    if not assignment:
+        raise HTTPException(status_code=404, detail="Teacher is not assigned to this subject mapping")
+    await db.delete(assignment)
+    await db.commit()
+    return {"status": "success", "message": "Teacher unassigned from subject"}
 
 
 # =============================================================================
@@ -1745,11 +2575,35 @@ async def upload_album_image(album_id: int, file: UploadFile = File(...), db: As
     album = await db.get(GalleryAlbum, album_id)
     if not album:
         raise HTTPException(status_code=404, detail="Album not found")
-    file_extension = os.path.splitext(file.filename or "")[1]
+
+    # 1. Reject unknowable/unsupported media types before reading the body.
+    content_type = (file.content_type or "").split(";")[0].strip().lower()
+    if content_type not in ALLOWED_IMAGE_CONTENT_TYPES:
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported image type. Allowed: PNG, JPEG, WebP, GIF.",
+        )
+    ext = ALLOWED_IMAGE_CONTENT_TYPES[content_type]
+
+    # 2. Enforce the size cap while reading (no unbounded buffering).
+    data = await _read_upload_limited(file, MAX_IMAGE_UPLOAD_BYTES)
+    if not data:
+        raise HTTPException(status_code=400, detail="Empty file")
+
+    # 3. Verify the bytes actually start with the expected magic number.
+    if not _matches_magic_number(data, content_type):
+        raise HTTPException(
+            status_code=400,
+            detail="File content does not match the declared image type.",
+        )
+
+    # 4. Store under a server-generated name inside the gallery directory.
     os.makedirs(GALLERY_STORAGE_DIR, exist_ok=True)
-    saved_path = os.path.join(GALLERY_STORAGE_DIR, f"{uuid.uuid4().hex}{file_extension}")
+    filename = f"{uuid.uuid4().hex}{ext}"
+    saved_path = _safe_storage_path(GALLERY_STORAGE_DIR, filename)
     with open(saved_path, "wb") as buffer:
-        buffer.write(await file.read())
+        buffer.write(data)
+
     asset = GalleryAsset(
         album_id=album_id,
         media_url=saved_path,
@@ -1788,6 +2642,64 @@ async def post_album_youtube_link(album_id: int, payload: YoutubeLinkPayload, db
     await db.commit()
     await db.refresh(asset)
     return {"status": "success", "asset_id": asset.id, "embedded_url": embedded_url}
+
+
+def _remove_gallery_file(media_url: Optional[str]) -> None:
+    """Best-effort removal of a locally stored gallery asset file.
+
+    Remote URLs (YouTube embeds) and already-missing files are ignored.
+    """
+    if not media_url or media_url.startswith(("http://", "https://")):
+        return
+    try:
+        if os.path.exists(media_url) and os.path.isfile(media_url):
+            os.remove(media_url)
+    except OSError:
+        pass
+
+
+@router.put("/gallery/albums/{album_id}", status_code=200, dependencies=[Depends(require_permission("gallery:write"))])
+async def update_gallery_album(album_id: int, payload: AlbumUpdate, db: AsyncSession = Depends(get_async_db)):
+    album = await db.get(GalleryAlbum, album_id)
+    if not album:
+        raise HTTPException(status_code=404, detail="Album not found")
+    for k, v in payload.model_dump(exclude_unset=True).items():
+        if v is not None:
+            setattr(album, k, v)
+    await db.commit()
+    await db.refresh(album)
+    return {"status": "success", "album_id": album.id, "title": album.title}
+
+
+@router.delete("/gallery/albums/{album_id}", status_code=200, dependencies=[Depends(require_permission("gallery:write"))])
+async def delete_gallery_album(album_id: int, db: AsyncSession = Depends(get_async_db)):
+    album = await db.get(GalleryAlbum, album_id)
+    if not album:
+        raise HTTPException(status_code=404, detail="Album not found")
+    assets = (await db.execute(select(GalleryAsset).where(GalleryAsset.album_id == album_id))).scalars().all()
+    media_urls = [asset.media_url for asset in assets]
+    # Delete the DB row first (album cascades to its assets); only remove the
+    # physical files AFTER the commit succeeds so a failed DB delete never
+    # leaves an orphaned row pointing at a missing file.
+    await db.delete(album)
+    await db.commit()
+    for url in media_urls:
+        _remove_gallery_file(url)
+    return {"status": "success", "message": "Album and its media deleted"}
+
+
+@router.delete("/gallery/assets/{asset_id}", status_code=200, dependencies=[Depends(require_permission("gallery:write"))])
+async def delete_gallery_asset(asset_id: int, db: AsyncSession = Depends(get_async_db)):
+    asset = await db.get(GalleryAsset, asset_id)
+    if not asset:
+        raise HTTPException(status_code=404, detail="Gallery asset not found")
+    media_url = asset.media_url
+    # DB row first, then the file: a commit failure must not leave a row that
+    # points at an already-deleted file (file removal is best-effort below).
+    await db.delete(asset)
+    await db.commit()
+    _remove_gallery_file(media_url)
+    return {"status": "success", "message": "Gallery asset deleted"}
 
 
 # =============================================================================

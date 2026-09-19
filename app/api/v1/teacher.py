@@ -6,7 +6,7 @@ from typing import List, Optional
 from datetime import date, datetime
 
 from config.database import get_async_db
-from app.api.dependencies import require_teacher, get_current_user
+from app.api.dependencies import require_teacher, get_current_user, user_is_super_admin
 from app.models.user import User, Teacher, Student
 from app.models.teacher_assign import TeacherClassAssignment, TeacherSubjectAssignment
 from app.models.academic import (
@@ -47,6 +47,69 @@ async def _teacher_or_403(db: AsyncSession, user: User) -> Teacher:
     if not teacher:
         raise HTTPException(status_code=403, detail="Teacher profile not found for account")
     return teacher
+
+
+async def _ensure_class_section_access(
+    db: AsyncSession,
+    teacher: Teacher,
+    class_section_id: int,
+    user: User,
+    detail: str = "Access Denied. Section not assigned to you.",
+) -> None:
+    """Only a teacher assigned to the class section may operate on it.
+
+    Only SUPER_ADMIN accounts bypass the check - they manage the whole school
+    via the admin console and may hold an auxiliary TEACHER role. A plain
+    ADMIN must NOT bypass ownership: an ADMIN role held by a teacher-profile
+    user must still be scoped to their assigned sections (else the admin
+    role becomes a cross-section privilege-escalation vector).
+    """
+    if user_is_super_admin(user):
+        return
+    row = await db.execute(
+        select(TeacherClassAssignment).where(
+            TeacherClassAssignment.teacher_id == str(teacher.id),
+            TeacherClassAssignment.class_section_id == class_section_id,
+        )
+    )
+    if not row.scalar_one_or_none():
+        raise HTTPException(status_code=403, detail=detail)
+
+
+async def _ensure_subject_access(
+    db: AsyncSession,
+    teacher: Teacher,
+    class_subject_id: int,
+    user: User,
+    detail: str = "Access Denied. Subject not assigned to you.",
+) -> None:
+    """Only a teacher assigned to the subject mapping may operate on it."""
+    if user_is_super_admin(user):
+        return
+    row = await db.execute(
+        select(TeacherSubjectAssignment).where(
+            TeacherSubjectAssignment.teacher_id == str(teacher.id),
+            TeacherSubjectAssignment.class_subject_id == class_subject_id,
+        )
+    )
+    if not row.scalar_one_or_none():
+        raise HTTPException(status_code=403, detail=detail)
+
+
+async def _ensure_enrollment_access(
+    db: AsyncSession,
+    teacher: Teacher,
+    enrollment: StudentAcademicEnrollment,
+    user: User,
+    detail: str = "Access Denied. Student not in a class section assigned to you.",
+) -> None:
+    """Only a teacher assigned to the enrollment's class section may operate
+    on that student's records."""
+    if user_is_super_admin(user):
+        return
+    await _ensure_class_section_access(
+        db, teacher, enrollment.class_section_id, user, detail=detail
+    )
 
 
 def _teacher_response(teacher: Teacher, user: User) -> TeacherResponse:
@@ -185,14 +248,13 @@ async def submit_daily_attendance(
     teacher = await _teacher_or_403(db, user)
 
     # Verify teacher handles this class section
-    assignment = await db.execute(
-        select(TeacherClassAssignment).where(
-            TeacherClassAssignment.teacher_id == str(teacher.id),
-            TeacherClassAssignment.class_section_id == payload.class_section_id,
-        )
+    await _ensure_class_section_access(
+        db,
+        teacher,
+        payload.class_section_id,
+        user,
+        detail="Access Denied. Section not assigned.",
     )
-    if not assignment.scalar_one_or_none():
-        raise HTTPException(status_code=403, detail="Access Denied. Section not assigned.")
 
     # Block attendance on holidays
     holiday_check = await db.execute(
@@ -307,9 +369,32 @@ async def exam_schedules(
     query = select(ExamSchedule)
 
     if class_section_id:
+        await _ensure_class_section_access(
+            db, teacher, class_section_id, user,
+            detail="Access Denied. Section not assigned to you.",
+        )
         query = query.where(
             ExamSchedule.class_subject_id.in_(
                 select(ClassSubject.id).where(ClassSubject.class_section_id == class_section_id)
+            )
+        )
+    elif not user_is_super_admin(user):
+        # No explicit section: scope the visible schedules to the teacher's own
+        # assigned class sections so they cannot read another class-section's
+        # exam schedules. SUPER_ADMINs bypass the ownership check.
+        assigned_sections = (
+            await db.execute(
+                select(TeacherClassAssignment.class_section_id)
+                .where(TeacherClassAssignment.teacher_id == str(teacher.id))
+            )
+        ).scalars().all()
+        if not assigned_sections:
+            return []
+        query = query.where(
+            ExamSchedule.class_subject_id.in_(
+                select(ClassSubject.id).where(
+                    ClassSubject.class_section_id.in_(assigned_sections)
+                )
             )
         )
     if exam_term_id:
@@ -359,9 +444,56 @@ async def submit_grade(
     enroll = await db.get(StudentAcademicEnrollment, enrollment_id)
     if not enroll:
         raise HTTPException(status_code=404, detail="Enrollment not found")
+    await _ensure_enrollment_access(db, teacher, enroll, user)
+
     schedule = await db.get(ExamSchedule, payload.exam_schedule_id)
     if not schedule:
         raise HTTPException(status_code=404, detail="Exam schedule not found")
+
+    # The teacher must own this subject (via subject assignment) or at least
+    # the class section the schedule belongs to.
+    class_subject = await db.get(ClassSubject, schedule.class_subject_id)
+    if class_subject:
+        if user_is_super_admin(user):
+            pass
+        else:
+            subject_owned = (
+                await db.execute(
+                    select(TeacherSubjectAssignment.id).where(
+                        TeacherSubjectAssignment.teacher_id == str(teacher.id),
+                        TeacherSubjectAssignment.class_subject_id == schedule.class_subject_id,
+                    )
+                )
+            ).scalar_one_or_none()
+            section_owned = (
+                await db.execute(
+                    select(TeacherClassAssignment.id).where(
+                        TeacherClassAssignment.teacher_id == str(teacher.id),
+                        TeacherClassAssignment.class_section_id == class_subject.class_section_id,
+                    )
+                )
+            ).scalar_one_or_none()
+            if not subject_owned and not section_owned:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Access Denied. Exam subject not assigned to you.",
+                )
+
+    # --- Validate marks bounds BEFORE persist (covers both the create and
+    # the update/upsert branch below - a repeat POST on an existing row must
+    # re-validate, and duplicate-row updates must not bypass this check). ---
+    # max_marks lives on the ExamSchedule row (F-08 regression fix).
+    max_marks = float(schedule.max_marks) if schedule.max_marks is not None else None
+    if payload.marks_obtained < 0:
+        raise HTTPException(status_code=400, detail="marks_obtained cannot be negative")
+    if max_marks is None or max_marks <= 0:
+        raise HTTPException(
+            status_code=400, detail="Exam schedule max_marks is invalid"
+        )
+    if payload.marks_obtained > max_marks:
+        raise HTTPException(
+            status_code=400, detail="marks_obtained cannot exceed max_marks"
+        )
 
     existing = await db.execute(
         select(AcademicGrade).where(
@@ -371,8 +503,7 @@ async def submit_grade(
     )
     grade = existing.scalar_one_or_none()
 
-    max_marks = float(schedule.max_marks)
-    pct = (payload.marks_obtained / max_marks) * 100.0 if max_marks else 0.0
+    pct = (payload.marks_obtained / max_marks) * 100.0
     letter = _letter_grade(pct)
 
     if grade:
@@ -400,10 +531,11 @@ async def get_student_report_card(
     db: AsyncSession = Depends(get_async_db),
     user: User = Depends(require_teacher),
 ):
-    await _teacher_or_403(db, user)
+    teacher = await _teacher_or_403(db, user)
     enroll = await db.get(StudentAcademicEnrollment, enrollment_id)
     if not enroll:
         raise HTTPException(status_code=404, detail="Enrollment not found")
+    await _ensure_enrollment_access(db, teacher, enroll, user)
     student = await db.get(Student, enroll.student_id)
     if not student:
         raise HTTPException(status_code=404, detail="Student not found")
@@ -485,6 +617,11 @@ async def commit_diary(
     user: User = Depends(require_teacher),
 ):
     teacher = await _teacher_or_403(db, user)
+    # Diary entries are scoped to the teacher's own subject assignments.
+    await _ensure_subject_access(
+        db, teacher, payload.class_subject_id, user,
+        detail="Access Denied. You can only write diary entries for subjects assigned to you.",
+    )
     diary = TeacherDiary(
         teacher_id=str(teacher.id),
         class_subject_id=payload.class_subject_id,
@@ -523,6 +660,7 @@ async def create_performance_log(
     enroll = await db.get(StudentAcademicEnrollment, payload.enrollment_id)
     if not enroll:
         raise HTTPException(status_code=404, detail="Enrollment not found")
+    await _ensure_enrollment_access(db, teacher, enroll, user)
     log = StudentPerformanceLog(
         enrollment_id=payload.enrollment_id,
         evaluated_by_teacher_id=str(teacher.id),
@@ -542,6 +680,10 @@ async def performance_history(
     db: AsyncSession = Depends(get_async_db),
     user: User = Depends(require_teacher),
 ):
-    await _teacher_or_403(db, user)
+    teacher = await _teacher_or_403(db, user)
+    enroll = await db.get(StudentAcademicEnrollment, enrollment_id)
+    if not enroll:
+        raise HTTPException(status_code=404, detail="Enrollment not found")
+    await _ensure_enrollment_access(db, teacher, enroll, user)
     query = select(StudentPerformanceLog).where(StudentPerformanceLog.enrollment_id == enrollment_id).order_by(StudentPerformanceLog.evaluation_date.desc())
     return (await db.execute(query)).scalars().all()

@@ -10,6 +10,7 @@ from uuid import UUID as _UUID
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 from pydantic import BaseModel, Field, StringConstraints, field_validator
 
@@ -70,10 +71,36 @@ class BusRouteUpdate(BaseModel):
     monthly_fee: Optional[float] = None
 
 
+class BusRouteOut(BaseModel):
+    id: int
+    route_name: str
+    vehicle_number: Optional[str] = None
+    driver_name: Optional[str] = None
+    driver_phone: Optional[str] = None
+    monthly_fee: float = 0.0
+
+    model_config = {"from_attributes": True}
+
+
 class BusStopCreate(BaseModel):
     route_id: int
     stop_name: NonBlankStr = Field(..., max_length=100)
     sequence: int = 1
+
+
+class BusStopUpdate(BaseModel):
+    route_id: Optional[int] = None
+    stop_name: Optional[NonBlankStr] = Field(None, max_length=100)
+    sequence: Optional[int] = None
+
+
+class BusStopOut(BaseModel):
+    id: int
+    route_id: int
+    stop_name: str
+    sequence: int
+
+    model_config = {"from_attributes": True}
 
 
 class TransportAllocationCreate(BaseModel):
@@ -95,6 +122,38 @@ class LibraryBookCreate(BaseModel):
     publisher: Optional[str] = None
     edition: Optional[str] = None
     copies_count: int = 1  # number of physical copies to create
+
+
+class LibraryBookUpdate(BaseModel):
+    title: Optional[NonBlankStr] = Field(None, max_length=200)
+    author: Optional[str] = None
+    isbn: Optional[str] = None
+    publisher: Optional[str] = None
+    edition: Optional[str] = None
+
+
+class LibraryBookOut(BaseModel):
+    id: int
+    title: str
+    author: Optional[str] = None
+    isbn: Optional[str] = None
+    publisher: Optional[str] = None
+    edition: Optional[str] = None
+
+    model_config = {"from_attributes": True}
+
+
+class LibraryBookCopyUpdate(BaseModel):
+    status: str = Field(..., pattern="^(AVAILABLE|MAINTENANCE|LOST)$")
+
+
+class LibraryBookCopyOut(BaseModel):
+    id: int
+    book_id: int
+    accession_number: str
+    status: str
+
+    model_config = {"from_attributes": True}
 
 
 class LibraryIssueCreate(BaseModel):
@@ -147,6 +206,19 @@ class LeaveCreate(BaseModel):
 
 class LeaveReview(BaseModel):
     status: str = Field(..., pattern="^(APPROVED|REJECTED|CANCELLED)$")
+
+
+class DepartmentUpdate(BaseModel):
+    department_name: Optional[NonBlankStr] = Field(None, max_length=100)
+    description: Optional[str] = None
+
+
+class DepartmentOut(BaseModel):
+    id: int
+    department_name: str
+    description: Optional[str] = None
+
+    model_config = {"from_attributes": True}
 
 
 # =============================================================================
@@ -227,9 +299,16 @@ async def attendance_report(
 # =============================================================================
 @router.post("/transport/routes", status_code=201, dependencies=[Depends(require_permission("transport:write"))])
 async def create_bus_route(payload: BusRouteCreate, db: AsyncSession = Depends(get_async_db)):
+    dup = (await db.execute(select(BusRoute).where(BusRoute.route_name == payload.route_name))).scalar_one_or_none()
+    if dup:
+        raise HTTPException(status_code=400, detail="Route name already exists")
     route = BusRoute(**payload.model_dump())
     db.add(route)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(status_code=400, detail="Route name already exists")
     await db.refresh(route)
     return route
 
@@ -256,22 +335,102 @@ async def update_bus_route(route_id: int, payload: BusRouteUpdate, db: AsyncSess
     route = await db.get(BusRoute, route_id)
     if not route:
         raise HTTPException(404, "Route not found")
-    for k, v in payload.model_dump(exclude_unset=True).items():
+    data = payload.model_dump(exclude_unset=True)
+    if data.get("route_name"):
+        dup = (await db.execute(select(BusRoute).where(
+            BusRoute.route_name == data["route_name"], BusRoute.id != route_id
+        ))).scalar_one_or_none()
+        if dup:
+            raise HTTPException(400, "Route name already exists")
+    for k, v in data.items():
         setattr(route, k, v)
     await db.commit()
     await db.refresh(route)
     return route
 
 
+@router.delete("/transport/routes/{route_id}", status_code=200, dependencies=[Depends(require_permission("transport:write"))])
+async def delete_bus_route(route_id: int, db: AsyncSession = Depends(get_async_db)):
+    route = await db.get(BusRoute, route_id)
+    if not route:
+        raise HTTPException(404, "Route not found")
+    has_stops = (await db.execute(
+        select(BusStop.id).where(BusStop.route_id == route_id).limit(1)
+    )).scalar_one_or_none()
+    if has_stops:
+        raise HTTPException(400, "Route has stops; delete the stops first")
+    allocated = (await db.execute(
+        select(StudentTransportAllocation.id).where(StudentTransportAllocation.route_id == route_id).limit(1)
+    )).scalar_one_or_none()
+    if allocated:
+        raise HTTPException(400, "Route has student allocations; deactivate the allocations first")
+    await db.delete(route)
+    await db.commit()
+    return {"status": "success", "message": "Route deleted"}
+
+
 @router.post("/transport/stops", status_code=201, dependencies=[Depends(require_permission("transport:write"))])
 async def add_bus_stop(payload: BusStopCreate, db: AsyncSession = Depends(get_async_db)):
     if not await db.get(BusRoute, payload.route_id):
         raise HTTPException(404, "Route not found")
+    dup = (await db.execute(select(BusStop).where(
+        BusStop.route_id == payload.route_id, BusStop.stop_name == payload.stop_name
+    ))).scalar_one_or_none()
+    if dup:
+        raise HTTPException(status_code=400, detail="Stop already exists on this route")
     stop = BusStop(**payload.model_dump())
     db.add(stop)
     await db.commit()
     await db.refresh(stop)
     return stop
+
+
+@router.get("/transport/stops", response_model=List[BusStopOut], dependencies=[Depends(require_permission("transport:read"))])
+async def list_bus_stops(
+    route_id: Optional[int] = None,
+    db: AsyncSession = Depends(get_async_db),
+):
+    query = select(BusStop)
+    if route_id:
+        query = query.where(BusStop.route_id == route_id)
+    return (await db.execute(query.order_by(BusStop.route_id, BusStop.sequence))).scalars().all()
+
+
+@router.put("/transport/stops/{stop_id}", response_model=BusStopOut, dependencies=[Depends(require_permission("transport:write"))])
+async def update_bus_stop(stop_id: int, payload: BusStopUpdate, db: AsyncSession = Depends(get_async_db)):
+    stop = await db.get(BusStop, stop_id)
+    if not stop:
+        raise HTTPException(404, "Stop not found")
+    data = payload.model_dump(exclude_unset=True)
+    if data.get("route_id") is not None and not await db.get(BusRoute, data["route_id"]):
+        raise HTTPException(404, "Route not found")
+    target_route_id = data.get("route_id", stop.route_id)
+    target_name = data.get("stop_name", stop.stop_name)
+    dup = (await db.execute(select(BusStop).where(
+        BusStop.route_id == target_route_id,
+        BusStop.stop_name == target_name,
+        BusStop.id != stop_id,
+    ))).scalar_one_or_none()
+    if dup:
+        raise HTTPException(400, "Stop already exists on this route")
+    for k, v in data.items():
+        if v is not None:
+            setattr(stop, k, v)
+    await db.commit()
+    await db.refresh(stop)
+    return stop
+
+
+@router.delete("/transport/stops/{stop_id}", status_code=200, dependencies=[Depends(require_permission("transport:write"))])
+async def delete_bus_stop(stop_id: int, db: AsyncSession = Depends(get_async_db)):
+    stop = await db.get(BusStop, stop_id)
+    if not stop:
+        raise HTTPException(404, "Stop not found")
+    # student_transport_allocations.stop_id is ON DELETE SET NULL, so removing
+    # a stop only detaches it from allocations — allocation history is kept.
+    await db.delete(stop)
+    await db.commit()
+    return {"status": "success", "message": "Stop deleted"}
 
 
 @router.post("/transport/allocations", status_code=201, dependencies=[Depends(require_permission("transport:write"))])
@@ -284,6 +443,12 @@ async def allocate_transport(payload: TransportAllocationCreate, db: AsyncSessio
         raise HTTPException(404, "Academic session not found")
     if payload.stop_id is not None and not await db.get(BusStop, payload.stop_id):
         raise HTTPException(404, "Stop not found")
+    dup = (await db.execute(select(StudentTransportAllocation).where(
+        StudentTransportAllocation.student_id == str(payload.student_id),
+        StudentTransportAllocation.academic_session_id == payload.academic_session_id,
+    ))).scalar_one_or_none()
+    if dup:
+        raise HTTPException(status_code=400, detail="Transport allocation already exists for this student and academic session")
     alloc = StudentTransportAllocation(**payload.model_dump())
     db.add(alloc)
     await db.commit()
@@ -349,6 +514,39 @@ async def list_library_books(db: AsyncSession = Depends(get_async_db)):
     ]
 
 
+@router.put("/library/books/{book_id}", response_model=LibraryBookOut, dependencies=[Depends(require_permission("library:write"))])
+async def update_library_book(book_id: int, payload: LibraryBookUpdate, db: AsyncSession = Depends(get_async_db)):
+    book = await db.get(LibraryBook, book_id)
+    if not book:
+        raise HTTPException(404, "Book not found")
+    data = payload.model_dump(exclude_unset=True)
+    if data.get("isbn") is not None:
+        dup = (await db.execute(select(LibraryBook).where(LibraryBook.isbn == data["isbn"], LibraryBook.id != book_id))).scalar_one_or_none()
+        if dup:
+            raise HTTPException(400, "A book with this ISBN already exists")
+    for k, v in data.items():
+        if v is not None:
+            setattr(book, k, v)
+    await db.commit()
+    await db.refresh(book)
+    return book
+
+
+@router.delete("/library/books/{book_id}", status_code=200, dependencies=[Depends(require_permission("library:write"))])
+async def delete_library_book(book_id: int, db: AsyncSession = Depends(get_async_db)):
+    book = await db.get(LibraryBook, book_id)
+    if not book:
+        raise HTTPException(404, "Book not found")
+    issued = (await db.execute(
+        select(LibraryBookCopy.id).where(LibraryBookCopy.book_id == book_id, LibraryBookCopy.status == "ISSUED").limit(1)
+    )).scalar_one_or_none()
+    if issued:
+        raise HTTPException(400, "Book has an issued copy; wait for the return before deleting")
+    await db.delete(book)
+    await db.commit()
+    return {"status": "success", "message": "Book deleted"}
+
+
 @router.get("/library/copies", dependencies=[Depends(require_permission("library:read"))])
 async def list_library_copies(
     status_filter: Optional[str] = None,
@@ -360,6 +558,34 @@ async def list_library_copies(
     rows = (await db.execute(query.order_by(LibraryBookCopy.accession_number))).all()
     return [{"id": c.id, "accession_number": c.accession_number, "status": c.status,
              "book_title": title} for c, title in rows]
+
+
+@router.put("/library/copies/{copy_id}", response_model=LibraryBookCopyOut, dependencies=[Depends(require_permission("library:write"))])
+async def update_library_copy(copy_id: int, payload: LibraryBookCopyUpdate, db: AsyncSession = Depends(get_async_db)):
+    copy = await db.get(LibraryBookCopy, copy_id)
+    if not copy:
+        raise HTTPException(404, "Copy not found")
+    if payload.status == "ISSUED":
+        raise HTTPException(400, "Use the issue endpoint to mark a copy ISSUED; this endpoint only sets AVAILABLE/MAINTENANCE/LOST")
+    copy.status = payload.status
+    await db.commit()
+    await db.refresh(copy)
+    return copy
+
+
+@router.delete("/library/copies/{copy_id}", status_code=200, dependencies=[Depends(require_permission("library:write"))])
+async def delete_library_copy(copy_id: int, db: AsyncSession = Depends(get_async_db)):
+    copy = await db.get(LibraryBookCopy, copy_id)
+    if not copy:
+        raise HTTPException(404, "Copy not found")
+    if copy.status == "ISSUED":
+        raise HTTPException(400, "Copy is currently issued; wait for the return before deleting")
+    has_issues = (await db.execute(select(LibraryIssue.id).where(LibraryIssue.book_copy_id == copy_id).limit(1))).scalar_one_or_none()
+    if has_issues:
+        raise HTTPException(400, "Copy has issue history; deleting it would destroy the lending record")
+    await db.delete(copy)
+    await db.commit()
+    return {"status": "success", "message": "Copy deleted"}
 
 
 @router.post("/library/issues", status_code=201, dependencies=[Depends(require_permission("library:write"))])
@@ -486,7 +712,20 @@ async def update_timetable_slot(slot_id: int, payload: TimetableSlotCreate, db: 
     slot = await db.get(TimetableSlot, slot_id)
     if not slot:
         raise HTTPException(404, "Slot not found")
-    for k, v in payload.model_dump(exclude_unset=True).items():
+    data = payload.model_dump(exclude_unset=True)
+    target_cs = data.get("class_section_id", slot.class_section_id)
+    target_day = data.get("day_of_week", slot.day_of_week)
+    target_period = data.get("period_number", slot.period_number)
+    if target_cs is not None and target_day is not None and target_period is not None:
+        dup = (await db.execute(select(TimetableSlot).where(
+            TimetableSlot.class_section_id == target_cs,
+            TimetableSlot.day_of_week == target_day,
+            TimetableSlot.period_number == target_period,
+            TimetableSlot.id != slot_id,
+        ))).scalar_one_or_none()
+        if dup:
+            raise HTTPException(400, "A slot already exists for this class section / day / period")
+    for k, v in data.items():
         if v is not None:
             setattr(slot, k, v)
     await db.commit()
@@ -494,14 +733,31 @@ async def update_timetable_slot(slot_id: int, payload: TimetableSlotCreate, db: 
     return slot
 
 
+@router.delete("/timetable/slots/{slot_id}", status_code=200, dependencies=[Depends(require_permission("timetable:write"))])
+async def delete_timetable_slot(slot_id: int, db: AsyncSession = Depends(get_async_db)):
+    slot = await db.get(TimetableSlot, slot_id)
+    if not slot:
+        raise HTTPException(404, "Slot not found")
+    await db.delete(slot)
+    await db.commit()
+    return {"status": "success", "message": "Timetable slot deleted"}
+
+
 # =============================================================================
 # HR: Departments & Leave
 # =============================================================================
+# NOTE: these HR endpoints intentionally use the "/rstaff/..." prefix even
+# though every other route in this router lives under /admin. The prefix is a
+# frontend contract — do NOT mass-rename it (that would break the deployed
+# client). Known inconsistency; left in place deliberately.
 @router.post("/rstaff/departments", status_code=201, dependencies=[Depends(require_permission("teacher:write"))])
 async def create_department(payload: dict, db: AsyncSession = Depends(get_async_db)):
     name = payload.get("department_name")
     if not name:
         raise HTTPException(400, "department_name is required")
+    dup = (await db.execute(select(StaffDepartment).where(StaffDepartment.department_name == name))).scalar_one_or_none()
+    if dup:
+        raise HTTPException(400, "Department name already exists")
     dept = StaffDepartment(department_name=name, description=payload.get("description"))
     db.add(dept)
     await db.commit()
@@ -512,6 +768,36 @@ async def create_department(payload: dict, db: AsyncSession = Depends(get_async_
 @router.get("/rstaff/departments", dependencies=[Depends(require_permission("teacher:read"))])
 async def list_departments(db: AsyncSession = Depends(get_async_db)):
     return (await db.execute(select(StaffDepartment).order_by(StaffDepartment.department_name))).scalars().all()
+
+
+@router.put("/rstaff/departments/{dept_id}", response_model=DepartmentOut, dependencies=[Depends(require_permission("teacher:write"))])
+async def update_department(dept_id: int, payload: DepartmentUpdate, db: AsyncSession = Depends(get_async_db)):
+    dept = await db.get(StaffDepartment, dept_id)
+    if not dept:
+        raise HTTPException(404, "Department not found")
+    data = payload.model_dump(exclude_unset=True)
+    if data.get("department_name") is not None:
+        dup = (await db.execute(select(StaffDepartment).where(
+            StaffDepartment.department_name == data["department_name"], StaffDepartment.id != dept_id
+        ))).scalar_one_or_none()
+        if dup:
+            raise HTTPException(400, "Department name already exists")
+        dept.department_name = data["department_name"]
+    if "description" in data:
+        dept.description = data["description"]
+    await db.commit()
+    await db.refresh(dept)
+    return dept
+
+
+@router.delete("/rstaff/departments/{dept_id}", status_code=200, dependencies=[Depends(require_permission("teacher:write"))])
+async def delete_department(dept_id: int, db: AsyncSession = Depends(get_async_db)):
+    dept = await db.get(StaffDepartment, dept_id)
+    if not dept:
+        raise HTTPException(404, "Department not found")
+    await db.delete(dept)
+    await db.commit()
+    return {"status": "success", "message": "Department deleted"}
 
 
 @router.post("/rstaff/leaves", status_code=201, dependencies=[Depends(require_permission("teacher:write"))])

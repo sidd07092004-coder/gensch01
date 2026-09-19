@@ -15,6 +15,8 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     UniqueConstraint,
+    CheckConstraint,
+    Index,
     Text,
     func,
 )
@@ -36,6 +38,12 @@ class ApplicationStatusEnum(str, enum.Enum):
 
 class StudentApplication(Base):
     __tablename__ = "student_applications"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('APPLIED','UNDER_REVIEW','ACCEPTED','REJECTED','WAITLISTED','WITHDRAWN','ENROLLED')",
+            name="ck_student_applications_status",
+        ),
+    )
 
     id: Mapped[str] = mapped_column(
         UUID(as_uuid=False), primary_key=True, server_default=func.uuid_generate_v4()
@@ -83,6 +91,10 @@ class StudentApplication(Base):
 class StudentAcademicEnrollment(Base):
     __tablename__ = "student_academic_enrollments"
     __table_args__ = (
+        CheckConstraint(
+            "enrollment_status IN ('ACTIVE','PROMOTED','DETAINED','PASSED_OUT','LEFT','CANCELLED')",
+            name="ck_student_academic_enrollments_enrollment_status",
+        ),
         UniqueConstraint("student_id", "class_section_id", name="uq_enrollment_student_section"),
         UniqueConstraint("class_section_id", "roll_number", name="uq_enrollment_section_roll"),
     )
@@ -131,6 +143,7 @@ class StudentParentLink(Base):
     __tablename__ = "student_parent_links"
     __table_args__ = (
         UniqueConstraint("parent_user_id", "student_id", name="uq_student_parent_link"),
+        Index("ix_student_parent_links_student_id", "student_id"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)

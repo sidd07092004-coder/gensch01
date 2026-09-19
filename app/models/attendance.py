@@ -28,6 +28,10 @@ class AttendanceStateEnum(str, enum.Enum):
 class StudentAttendanceLog(Base):
     __tablename__ = "student_attendance_logs"
     __table_args__ = (
+        CheckConstraint(
+            "status IN ('PRESENT','ABSENT','LATE','EXCUSED')",
+            name="ck_student_attendance_logs_status",
+        ),
         UniqueConstraint("enrollment_id", "attendance_date", name="uq_attendance_enrollment_date"),
     )
 

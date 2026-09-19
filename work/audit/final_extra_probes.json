@@ -1,0 +1,101 @@
+[
+ {
+  "id": "X-01",
+  "desc": "login empty body -> 422",
+  "expected": 422,
+  "actual": 422,
+  "ok": true,
+  "extra": "{'detail': [{'type': 'missing', 'loc': ['body', 'username'], 'msg': 'Field required', 'input': {}, 'url': 'https://errors.pydantic.dev/2.13/v/missing'}, {'type': 'missing', 'loc': ['body', 'password']"
+ },
+ {
+  "id": "X-02",
+  "desc": "login missing password -> 422",
+  "expected": 422,
+  "actual": 422,
+  "ok": true,
+  "extra": "{'detail': [{'type': 'missing', 'loc': ['body', 'password'], 'msg': 'Field required', 'input': {'username': 'admin@ekdant.edu'}, 'url': 'https://errors.pydantic.dev/2.13/v/missing'}]}"
+ },
+ {
+  "id": "X-03",
+  "desc": "login missing username -> 422",
+  "expected": 422,
+  "actual": 422,
+  "ok": true,
+  "extra": "{'detail': [{'type': 'missing', 'loc': ['body', 'username'], 'msg': 'Field required', 'input': {'password': 'x'}, 'url': 'https://errors.pydantic.dev/2.13/v/missing'}, {'type': 'string_too_short', 'lo"
+ },
+ {
+  "id": "X-04",
+  "desc": "GET receipt by id",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": "id=3"
+ },
+ {
+  "id": "X-05",
+  "desc": "GET receipt without token -> 401",
+  "expected": 401,
+  "actual": 401,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "X-06-profile",
+  "desc": "student token on parent child profile -> 403",
+  "expected": 403,
+  "actual": 403,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "X-06-fees",
+  "desc": "student token on parent child fees -> 403",
+  "expected": 403,
+  "actual": 403,
+  "ok": true,
+  "extra": ""
+ },
+ {
+  "id": "X-07",
+  "desc": "parent non-linked child profile -> 403/404",
+  "expected": [
+   403,
+   404
+  ],
+  "actual": 403,
+  "ok": true,
+  "extra": "{'detail': 'Not authorized to view this child'}"
+ },
+ {
+  "id": "X-08 /public/holidays",
+  "desc": "GET /public/holidays",
+  "expected": [
+   200,
+   404,
+   405
+  ],
+  "actual": 404,
+  "ok": true,
+  "extra": "{'detail': 'Not Found'}"
+ },
+ {
+  "id": "X-08 /holidays",
+  "desc": "GET /holidays",
+  "expected": [
+   200,
+   404,
+   405
+  ],
+  "actual": 200,
+  "ok": true,
+  "extra": "[]"
+ },
+ {
+  "id": "X-09",
+  "desc": "gallery GET still 200 after sweep",
+  "expected": 200,
+  "actual": 200,
+  "ok": true,
+  "extra": ""
+ }
+]

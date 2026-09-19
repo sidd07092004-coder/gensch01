@@ -13,6 +13,7 @@ from sqlalchemy import (
     ForeignKey,
     UniqueConstraint,
     CheckConstraint,
+    Index,
     Text,
     func,
 )
@@ -118,4 +119,5 @@ class StudentPerformanceLog(Base):
 
     __table_args__ = (
         CheckConstraint("behavior_score BETWEEN 1 AND 5", name="ck_perf_behavior_score_range"),
+        Index("ix_student_performance_logs_enrollment_id", "enrollment_id"),
     )

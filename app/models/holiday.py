@@ -2,7 +2,7 @@
 from datetime import date
 from typing import Optional
 
-from sqlalchemy import String, Integer, Date, ForeignKey, CheckConstraint
+from sqlalchemy import String, Integer, Date, ForeignKey, CheckConstraint, UniqueConstraint, Index
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base
@@ -23,4 +23,8 @@ class Holiday(Base):
 
     __table_args__ = (
         CheckConstraint("end_date >= start_date", name="ck_holidays_end_ge_start"),
+        UniqueConstraint(
+            "academic_session_id", "title", "start_date", name="uq_holiday_session_title_date"
+        ),
+        Index("ix_holidays_academic_session_id", "academic_session_id"),
     )

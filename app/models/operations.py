@@ -16,6 +16,7 @@ from sqlalchemy import (
     ForeignKey,
     UniqueConstraint,
     CheckConstraint,
+    Index,
     Text,
     Numeric,
     DateTime,
@@ -65,6 +66,7 @@ class StudentTransportAllocation(Base):
     __table_args__ = (
         UniqueConstraint("student_id", "academic_session_id", name="uq_transport_student_session"),
         CheckConstraint("academic_session_id > 0", name="ck_transport_session_positive"),
+        Index("ix_transport_alloc_route", "route_id"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -119,7 +121,10 @@ class LibraryBookCopy(Base):
         "LibraryIssue", back_populates="copy", cascade="all, delete-orphan"
     )
 
-    __table_args__ = (CheckConstraint("status IN ('AVAILABLE','ISSUED','MAINTENANCE','LOST')", name="ck_copy_status"),)
+    __table_args__ = (
+        CheckConstraint("status IN ('AVAILABLE','ISSUED','MAINTENANCE','LOST')", name="ck_copy_status"),
+        Index("ix_library_copies_book", "book_id"),
+    )
 
 
 class LibraryIssue(Base):
@@ -145,6 +150,7 @@ class LibraryIssue(Base):
 
     __table_args__ = (
         CheckConstraint("(borrower_type='STUDENT' AND student_id IS NOT NULL) OR (borrower_type='TEACHER' AND teacher_id IS NOT NULL)", name="ck_issue_borrower"),
+        Index("ix_library_issues_copy", "book_copy_id"),
     )
 
 
@@ -205,4 +211,11 @@ class StaffLeave(Base):
 
     teacher: Mapped["Teacher"] = relationship("Teacher")
 
-    __table_args__ = (CheckConstraint("end_date >= start_date", name="ck_leave_end_ge_start"),)
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('PENDING','APPROVED','REJECTED','CANCELLED')",
+            name="ck_staff_leaves_status",
+        ),
+        CheckConstraint("end_date >= start_date", name="ck_leave_end_ge_start"),
+        Index("ix_staff_leaves_teacher", "teacher_id"),
+    )

@@ -8,6 +8,7 @@ from sqlalchemy import (
     Date,
     Text,
     ForeignKey,
+    Index,
     func,
     TIMESTAMP,
 )
@@ -19,6 +20,9 @@ from app.models.base import Base
 
 class TeacherDiary(Base):
     __tablename__ = "teacher_diaries"
+    __table_args__ = (
+        Index("ix_teacher_diaries_teacher_id", "teacher_id"),
+    )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     teacher_id: Mapped[str] = mapped_column(

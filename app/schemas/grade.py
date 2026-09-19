@@ -80,7 +80,10 @@ class ExamScheduleUpdate(BaseModel):
 
 class GradeSubmit(BaseModel):
     exam_schedule_id: int
-    marks_obtained: float = Field(..., ge=0)
+    # No ge=0 bound here: bounds are enforced in the endpoint so negative
+    # marks_obtained return a clear 400 (not a generic 422) and are validated
+    # against the exam schedule's max_marks on both the create and update path.
+    marks_obtained: float = Field(...)
     remarks: Optional[str] = None
 
 

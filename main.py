@@ -1,9 +1,11 @@
 from app.api.v1 import admin, teacher, auth, notifications, student, parent, public_gallery, public_admission_form, public, access_control, operations
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import Base
-from config.database import engine
+from config.database import engine, get_async_db
 from fastapi.staticfiles import StaticFiles
 
 # ── Settings validation ────────────────────────────────────────────────
@@ -54,6 +56,25 @@ app.include_router(public.router)
 async def health_check():
     return {
         "status": "healthy",
+        "system": "Generic School Management Backend",
+    }
+
+
+@app.get("/health", tags=["API health check"])
+async def health_check_detail(db: AsyncSession = Depends(get_async_db)):
+    """Liveness + readiness probe: verifies the API is up AND the database
+    connection pool can serve a query. Returns 503 when the DB is unreachable
+    so load balancers / orchestrators can take the instance out of rotation."""
+    try:
+        await db.execute(text("SELECT 1"))
+    except Exception:
+        return JSONResponse(
+            status_code=503,
+            content={"status": "unavailable", "database": "disconnected", "system": "Generic School Management Backend"},
+        )
+    return {
+        "status": "healthy",
+        "database": "connected",
         "system": "Generic School Management Backend",
     }
 

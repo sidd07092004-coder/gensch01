@@ -1,7 +1,7 @@
 """Teacher allocations to classes/sections and subjects."""
 from typing import Optional
 
-from sqlalchemy import Integer, Boolean, ForeignKey, UniqueConstraint
+from sqlalchemy import Integer, Boolean, ForeignKey, UniqueConstraint, Index
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -14,6 +14,7 @@ class TeacherClassAssignment(Base):
     __tablename__ = "teacher_class_assignments"
     __table_args__ = (
         UniqueConstraint("class_section_id", name="uq_primary_class_teacher_section"),
+        Index("ix_teacher_class_assignments_teacher_id", "teacher_id"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)

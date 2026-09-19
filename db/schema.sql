@@ -175,7 +175,10 @@ CREATE TABLE student_applications (
     admitted_student_id UUID REFERENCES students (id) ON DELETE SET NULL,
     status             VARCHAR(20) NOT NULL DEFAULT 'APPLIED',
     applied_at         TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at         TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+    updated_at         TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT ck_student_applications_status CHECK (
+        status IN ('APPLIED','UNDER_REVIEW','ACCEPTED','REJECTED','WAITLISTED','WITHDRAWN','ENROLLED')
+    )
 );
 
 CREATE TABLE student_academic_enrollments (
@@ -184,6 +187,9 @@ CREATE TABLE student_academic_enrollments (
     class_section_id  INTEGER     NOT NULL REFERENCES class_sections (id) ON DELETE CASCADE,
     roll_number       INTEGER     NOT NULL,
     enrollment_status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE',
+    CONSTRAINT ck_student_academic_enrollments_enrollment_status CHECK (
+        enrollment_status IN ('ACTIVE','PROMOTED','DETAINED','PASSED_OUT','LEFT','CANCELLED')
+    ),
     CONSTRAINT uq_enrollment_student_section UNIQUE (student_id, class_section_id),
     CONSTRAINT uq_enrollment_section_roll   UNIQUE (class_section_id, roll_number)
 );
@@ -203,6 +209,9 @@ CREATE TABLE student_attendance_logs (
     attendance_date DATE    NOT NULL,
     status          VARCHAR(10) NOT NULL,
     remarks         VARCHAR(255),
+    CONSTRAINT ck_student_attendance_logs_status CHECK (
+        status IN ('PRESENT','ABSENT','LATE','EXCUSED')
+    ),
     CONSTRAINT uq_attendance_enrollment_date UNIQUE (enrollment_id, attendance_date)
 );
 
@@ -307,6 +316,9 @@ CREATE TABLE student_monthly_fee_status (
     total_due     NUMERIC(10,2) NOT NULL,
     total_paid    NUMERIC(10,2) NOT NULL DEFAULT 0.00,
     status        VARCHAR(15) NOT NULL DEFAULT 'UNPAID',
+    CONSTRAINT ck_student_monthly_fee_status_status CHECK (
+        status IN ('UNPAID','PARTIAL','PAID')
+    ),
     CONSTRAINT uq_monthly_fee_enrollment_month UNIQUE (enrollment_id, month_year)
 );
 
@@ -316,22 +328,28 @@ CREATE TABLE fee_ledger_adjustments (
     adjustment_type VARCHAR(15) NOT NULL,
     amount          NUMERIC(10,2) NOT NULL,
     reason          TEXT NOT NULL,
-    applied_date    DATE NOT NULL
+    applied_date    DATE NOT NULL,
+    CONSTRAINT ck_fee_ledger_adjustments_adjustment_type CHECK (
+        adjustment_type IN ('CONCESSION','FINE','DISCOUNT')
+    )
 );
 
 CREATE TABLE fee_receipts (
     id                  BIGSERIAL PRIMARY KEY,
     receipt_number      VARCHAR(30) NOT NULL UNIQUE,
     enrollment_id       INTEGER NOT NULL REFERENCES student_academic_enrollments (id) ON DELETE CASCADE,
-    fee_status_id       BIGINT  NOT NULL REFERENCES student_monthly_fee_status (id) ON DELETE CASCADE,
-    student_id          UUID    NOT NULL REFERENCES students (id) ON DELETE CASCADE,
+    fee_status_id       BIGINT  NOT NULL REFERENCES student_monthly_fee_status (id) ON DELETE RESTRICT,
+    student_id          UUID    NOT NULL REFERENCES students (id) ON DELETE RESTRICT,
     month_year          DATE NOT NULL,
     amount_paid         NUMERIC(10,2) NOT NULL,
     payment_mode        VARCHAR(20) NOT NULL DEFAULT 'CASH',
     remarks             TEXT,
     collected_by_user_id UUID REFERENCES users (id) ON DELETE SET NULL,
     payment_date        DATE NOT NULL DEFAULT CURRENT_DATE,
-    created_at          TIMESTAMP NOT NULL DEFAULT NOW()
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT ck_fee_receipts_payment_mode CHECK (
+        payment_mode IN ('CASH','UPI','CARD','BANK_TRANSFER','CHEQUE')
+    )
 );
 
 CREATE TABLE teacher_salary_ledger (
@@ -380,7 +398,8 @@ CREATE TABLE holidays (
     title               VARCHAR(150) NOT NULL,
     start_date          DATE NOT NULL,
     end_date            DATE NOT NULL,
-    CONSTRAINT ck_holidays_end_ge_start CHECK (end_date >= start_date)
+    CONSTRAINT ck_holidays_end_ge_start CHECK (end_date >= start_date),
+    CONSTRAINT uq_holiday_session_title_date UNIQUE (academic_session_id, title, start_date)
 );
 
 CREATE TABLE gallery_albums (
@@ -492,6 +511,9 @@ CREATE TABLE staff_leaves (
     end_date   DATE NOT NULL,
     status     VARCHAR(20) NOT NULL DEFAULT 'PENDING',
     reason     TEXT,
+    CONSTRAINT ck_staff_leaves_status CHECK (
+        status IN ('PENDING','APPROVED','REJECTED','CANCELLED')
+    ),
     CONSTRAINT ck_leave_end_ge_start CHECK (end_date >= start_date)
 );
 

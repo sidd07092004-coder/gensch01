@@ -3,7 +3,7 @@ import enum
 from datetime import datetime
 from typing import List, Optional
 
-from sqlalchemy import String, Integer, Text, DateTime, ForeignKey, func
+from sqlalchemy import String, Integer, Text, DateTime, ForeignKey, Index, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base
@@ -31,6 +31,9 @@ class GalleryAlbum(Base):
 
 class GalleryAsset(Base):
     __tablename__ = "gallery_assets"
+    __table_args__ = (
+        Index("ix_gallery_assets_album_id", "album_id"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     album_id: Mapped[int] = mapped_column(

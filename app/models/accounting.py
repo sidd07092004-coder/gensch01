@@ -17,6 +17,7 @@ from sqlalchemy import (
     ForeignKey,
     UniqueConstraint,
     CheckConstraint,
+    Index,
     Text,
     func,
 )
@@ -78,6 +79,10 @@ class StudentFeeStructure(Base):
 class StudentMonthlyFeeStatus(Base):
     __tablename__ = "student_monthly_fee_status"
     __table_args__ = (
+        CheckConstraint(
+            "status IN ('UNPAID','PARTIAL','PAID')",
+            name="ck_student_monthly_fee_status_status",
+        ),
         UniqueConstraint("enrollment_id", "month_year", name="uq_monthly_fee_enrollment_month"),
     )
 
@@ -99,6 +104,13 @@ class StudentMonthlyFeeStatus(Base):
 
 class FeeLedgerAdjustment(Base):
     __tablename__ = "fee_ledger_adjustments"
+    __table_args__ = (
+        CheckConstraint(
+            "adjustment_type IN ('CONCESSION','FINE','DISCOUNT')",
+            name="ck_fee_ledger_adjustments_adjustment_type",
+        ),
+        Index("ix_fee_ledger_adjustments_enrollment_id", "enrollment_id"),
+    )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     enrollment_id: Mapped[int] = mapped_column(
@@ -122,6 +134,14 @@ class FeeReceipt(Base):
     records each discrete payment so a full receipt ledger can be reconstructed.
     """
     __tablename__ = "fee_receipts"
+    __table_args__ = (
+        CheckConstraint(
+            "payment_mode IN ('CASH','UPI','CARD','BANK_TRANSFER','CHEQUE')",
+            name="ck_fee_receipts_payment_mode",
+        ),
+        Index("ix_fee_receipts_enrollment_id", "enrollment_id"),
+        Index("ix_fee_receipts_student_id", "student_id"),
+    )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     receipt_number: Mapped[str] = mapped_column(String(30), unique=True, nullable=False)
@@ -129,10 +149,10 @@ class FeeReceipt(Base):
         Integer, ForeignKey("student_academic_enrollments.id", ondelete="CASCADE"), nullable=False
     )
     fee_status_id: Mapped[int] = mapped_column(
-        BigInteger, ForeignKey("student_monthly_fee_status.id", ondelete="CASCADE"), nullable=False
+        BigInteger, ForeignKey("student_monthly_fee_status.id", ondelete="RESTRICT"), nullable=False
     )
     student_id: Mapped[str] = mapped_column(
-        UUID(as_uuid=False), ForeignKey("students.id", ondelete="CASCADE"), nullable=False
+        UUID(as_uuid=False), ForeignKey("students.id", ondelete="RESTRICT"), nullable=False
     )
     month_year: Mapped[date] = mapped_column(Date, nullable=False)  # month being paid
     amount_paid: Mapped[float] = mapped_column(Numeric(10, 2), nullable=False)
@@ -143,7 +163,7 @@ class FeeReceipt(Base):
     )
     payment_date: Mapped[date] = mapped_column(Date, server_default=func.current_date(), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime, server_default=func.now(), nullable=False
+        DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
     enrollment: Mapped["StudentAcademicEnrollment"] = relationship(
@@ -158,6 +178,9 @@ class FeeReceipt(Base):
 
 class TeacherSalaryLedger(Base):
     __tablename__ = "teacher_salary_ledger"
+    __table_args__ = (
+        Index("ix_teacher_salary_ledger_teacher_id", "teacher_id"),
+    )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     teacher_id: Mapped[str] = mapped_column(

@@ -1,4 +1,5 @@
 stages:
+  - db-migrate
   - build-and-deploy
 
 variables:
@@ -6,6 +7,32 @@ variables:
   IMAGE_NAME: "generic-school-management-backend"
   CONTAINER_PORT: "8001"
   DOCKER_HOST: "unix:///var/run/docker.sock"
+
+# -----------------------------------------------------------------------------
+# db-migrate: applies db/migrations/2026-migration.sql BEFORE the app container
+# starts. The new backend code assumes schema parity with db/schema.sql, so the
+# migration MUST succeed first; a failed migration here BLOCKS the deploy.
+# The job is a no-op on a fresh schema.sql database (guards make it idempotent).
+#
+# Prod PostgreSQL is the DOCKERIZED container `ekdant-postgres` (image
+# postgres:17-bookworm) running on the SAME VM as the app containers, publishing
+# 0.0.0.0:5432->5432/tcp — there is NO system/separate PostgreSQL to talk to.
+# This job uses the same docker:29.3.1 image as build_and_deploy; the runner
+# supplies the docker socket (DOCKER_HOST: unix:///var/run/docker.sock), so the
+# migration is applied INSIDE the container via `docker exec -i`.
+# -----------------------------------------------------------------------------
+db_migrate:
+  stage: db-migrate
+  image: docker:29.3.1        # docker CLI only; the runner supplies the socket
+  only:
+    - main
+    - reference
+  tags:
+    - docker-EPS              # same runner as build_and_deploy (has docker-socket access)
+  script:
+    - echo "Applying DB migration (db/migrations/2026-migration.sql)..."
+    - docker exec -i ekdant-postgres psql -U generic_admin -d generic_school_db -v ON_ERROR_STOP=1 -f - < db/migrations/2026-migration.sql
+    - echo "DB migration applied successfully."
 
 build_and_deploy:
   stage: build-and-deploy
@@ -25,6 +52,8 @@ build_and_deploy:
     - docker rm $CONTAINER_NAME || true
 
     - echo "Running new backend container..."
+    - echo "NOTE: ACCESS_TOKEN_EXPIRE_MINUTES is a DEAD var (code reads JWT_EXPIRY_HOURS from config/settings.py). Passing JWT_EXPIRY_HOURS=8."
+    - echo "NOTE: if the frontend origin differs from the settings.py defaults, add -e CORS_ORIGINS=\"\$CORS_ORIGINS\" to the docker run block below."
     - |
       docker run -d \
         --name $CONTAINER_NAME \
@@ -35,6 +64,7 @@ build_and_deploy:
         -e SECRET_KEY="$SECRET_KEY" \
         -e ALGORITHM="HS256" \
         -e ACCESS_TOKEN_EXPIRE_MINUTES="30" \
+        -e JWT_EXPIRY_HOURS="8" \
         -e SEED_ADMIN_EMAIL="$SEED_ADMIN_EMAIL" \
         -e SEED_ADMIN_PASSWORD="$SEED_ADMIN_PASSWORD" \
         -e SEED_ADMIN_PHONE="$SEED_ADMIN_PHONE" \
@@ -46,4 +76,7 @@ build_and_deploy:
     - echo "Verifying backend deployment..."
     - sleep 5
     - docker ps | grep $CONTAINER_NAME
+    - echo "Health check (liveness + DB readiness)..."
+    - curl -fsS http://localhost:8001/health
+    - echo "NOTE: app global handler returns generic 500 bodies; real errors only surface in 'docker logs $CONTAINER_NAME'."
     - echo "Backend deployment completed successfully."
