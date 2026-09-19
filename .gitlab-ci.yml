@@ -2,6 +2,16 @@ stages:
   - db-migrate
   - build-and-deploy
 
+# Only branch pipelines on the deploy branches (main/reference) are ever
+# created. Every other ref (master, feature branches, tags, MR pipelines) is
+# rejected up front so GitLab does NOT create an empty pipeline and does not
+# surface confusing "no jobs" / "invalid configuration" warnings. This mirrors
+# the previous per-job `only: [main, reference]` behavior exactly.
+workflow:
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main" || $CI_COMMIT_BRANCH == "reference"'
+    - when: never
+
 variables:
   CONTAINER_NAME: "generic-school-management-backend"
   IMAGE_NAME: "generic-school-management-backend"
@@ -24,9 +34,8 @@ variables:
 db_migrate:
   stage: db-migrate
   image: docker:29.3.1        # docker CLI only; the runner supplies the socket
-  only:
-    - main
-    - reference
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main" || $CI_COMMIT_BRANCH == "reference"'
   tags:
     - docker-EPS              # same runner as build_and_deploy (has docker-socket access)
   script:
@@ -37,9 +46,8 @@ db_migrate:
 build_and_deploy:
   stage: build-and-deploy
   image: docker:29.3.1
-  only:
-    - main
-    - reference
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main" || $CI_COMMIT_BRANCH == "reference"'
   tags:
     - docker-EPS
   script:
@@ -52,8 +60,8 @@ build_and_deploy:
     - docker rm $CONTAINER_NAME || true
 
     - echo "Running new backend container..."
-    - echo "NOTE: ACCESS_TOKEN_EXPIRE_MINUTES is a DEAD var (code reads JWT_EXPIRY_HOURS from config/settings.py). Passing JWT_EXPIRY_HOURS=8."
-    - echo "NOTE: if the frontend origin differs from the settings.py defaults, add -e CORS_ORIGINS=\"\$CORS_ORIGINS\" to the docker run block below."
+    - echo "NOTE - ACCESS_TOKEN_EXPIRE_MINUTES is a DEAD var (code reads JWT_EXPIRY_HOURS from config/settings.py). Passing JWT_EXPIRY_HOURS=8."
+    - echo "NOTE - if the frontend origin differs from the settings.py defaults, add -e CORS_ORIGINS=\"\$CORS_ORIGINS\" to the docker run block below."
     - |
       docker run -d \
         --name $CONTAINER_NAME \
@@ -77,6 +85,6 @@ build_and_deploy:
     - sleep 5
     - docker ps | grep $CONTAINER_NAME
     - echo "Health check (liveness + DB readiness)..."
-    - curl -fsS http://localhost:8001/health
-    - echo "NOTE: app global handler returns generic 500 bodies; real errors only surface in 'docker logs $CONTAINER_NAME'."
+    - docker exec $CONTAINER_NAME python -c "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:' + '$CONTAINER_PORT' + '/health', timeout=10).status == 200 else 1)"
+    - echo "NOTE - app global handler returns generic 500 bodies; real errors only surface in 'docker logs $CONTAINER_NAME'."
     - echo "Backend deployment completed successfully."
