@@ -99,7 +99,13 @@ CREATE TABLE students (
     admission_date   DATE NOT NULL,
     user_id          UUID UNIQUE REFERENCES users (id) ON DELETE SET NULL
 );
-
+ALTER TABLE students
+    ALTER COLUMN last_name DROP NOT NULL,
+    ALTER COLUMN father_name DROP NOT NULL,
+    ALTER COLUMN mother_name DROP NOT NULL,
+    ADD COLUMN IF NOT EXISTS secondary_phone VARCHAR(20),
+    ADD COLUMN IF NOT EXISTS email VARCHAR(255);
+    
 CREATE INDEX ix_teachers_employee_code ON teachers (employee_code);
 CREATE INDEX ix_students_admission_number ON students (admission_number);
 
@@ -517,6 +523,20 @@ CREATE TABLE staff_leaves (
     CONSTRAINT ck_leave_end_ge_start CHECK (end_date >= start_date)
 );
 
+CREATE TABLE IF NOT EXISTS teacher_attendance_logs (
+    id              BIGSERIAL PRIMARY KEY,
+    teacher_id      UUID NOT NULL REFERENCES teachers (id) ON DELETE CASCADE,
+    attendance_date DATE NOT NULL,
+    status          VARCHAR(15) NOT NULL,
+    remarks         VARCHAR(255),
+    CONSTRAINT ck_teacher_attendance_logs_status CHECK (
+        status IN ('PRESENT','ABSENT','LATE','EXCUSED','HALF_DAY')
+    ),
+    CONSTRAINT uq_teacher_attendance_date UNIQUE (teacher_id, attendance_date)
+);
+
+CREATE INDEX IF NOT EXISTS ix_teacher_attendance_logs_teacher_id ON teacher_attendance_logs (teacher_id);
+CREATE INDEX IF NOT EXISTS ix_teacher_attendance_logs_date ON teacher_attendance_logs (attendance_date);
 CREATE INDEX ix_transport_alloc_student   ON student_transport_allocations (student_id);
 CREATE INDEX ix_transport_alloc_route     ON student_transport_allocations (route_id);
 CREATE INDEX ix_library_copies_book       ON library_book_copies (book_id);
@@ -545,3 +565,6 @@ INSERT INTO roles (role_name, role_label, is_system) VALUES
     ('FEE_ADMIN', 'Fee Management Admin', FALSE),
     ('LIB_ADMIN', 'Library Management Admin', FALSE)
 ON CONFLICT (role_name) DO NOTHING;
+
+ALTER TABLE teachers
+ADD COLUMN IF NOT EXISTS per_day_leave_deduction NUMERIC(10,2) DEFAULT NULL;

@@ -231,18 +231,16 @@ class Teacher(Base):
     date_of_birth: Mapped[date] = mapped_column(Date, nullable=False)
     joining_date: Mapped[date] = mapped_column(Date, nullable=False)
     qualification: Mapped[Optional[str]] = mapped_column(String(150), nullable=True)
-    base_salary: Mapped[float] = mapped_column(
-        Numeric(12, 2), nullable=False
-    )
+    base_salary: Mapped[float] = mapped_column(Numeric(12, 2), nullable=False)
+    per_day_leave_deduction: Mapped[Optional[float]] = mapped_column(Numeric(10, 2), nullable=True)
     status: Mapped[TeacherStatusEnum] = mapped_column(
-        Enum(TeacherStatusEnum, name="teacher_status", values_callable=lambda x: [e.value for e in x]),
+        Enum(TeacherStatusEnum, name="teacher_status"),
         default=TeacherStatusEnum.ACTIVE,
         nullable=False,
     )
     unpaid_salary_balance: Mapped[float] = mapped_column(
-        Numeric(12, 2), nullable=False, server_default="0.00"
+        Numeric(12, 2), default=0.00, server_default="0.00", nullable=False
     )
-
     user: Mapped["User"] = relationship("User", back_populates="teacher_profile")
 
     __table_args__ = (
@@ -259,14 +257,14 @@ class Student(Base):
     )
     admission_number: Mapped[str] = mapped_column(String(50), unique=True, nullable=False)
     first_name: Mapped[str] = mapped_column(String(100), nullable=False)
-    last_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    last_name: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     date_of_birth: Mapped[date] = mapped_column(Date, nullable=False)
-    gender: Mapped[Optional[str]] = mapped_column(
-        String(15), nullable=True
-    )
-    father_name: Mapped[str] = mapped_column(String(100), nullable=False)
-    mother_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    gender: Mapped[Optional[str]] = mapped_column(String(15), nullable=True)
+    father_name: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    mother_name: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     guardian_phone: Mapped[str] = mapped_column(String(20), nullable=False)
+    secondary_phone: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    email: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     address: Mapped[str] = mapped_column(Text, nullable=False)
     admission_date: Mapped[date] = mapped_column(Date, nullable=False)
     user_id: Mapped[Optional[str]] = mapped_column(

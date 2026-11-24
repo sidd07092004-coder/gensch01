@@ -17,6 +17,7 @@ variables:
   IMAGE_NAME: "generic-school-management-backend"
   CONTAINER_PORT: "8001"
   DOCKER_HOST: "unix:///var/run/docker.sock"
+  CORS_ORIGINS: "http://localhost:3000,http://localhost:5173,http://10.2.22.108:1002,https://vidyaarth.aumbl.com"
 
 # -----------------------------------------------------------------------------
 # db-migrate: applies db/migrations/2026-migration.sql BEFORE the app container

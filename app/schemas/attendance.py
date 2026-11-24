@@ -2,7 +2,7 @@ from pydantic import BaseModel, Field
 from datetime import date
 from typing import List, Optional
 
-from app.models.attendance import AttendanceStateEnum
+from app.models.attendance import AttendanceStateEnum, TeacherAttendanceStateEnum
 
 
 class SingleStudentAttendance(BaseModel):
@@ -35,3 +35,36 @@ class AttendanceSummaryResponse(BaseModel):
     late: int
     excused: int
     attendance_percentage: float
+
+class TeacherAttendanceCreate(BaseModel):
+    teacher_id: str
+    attendance_date: date
+    status: TeacherAttendanceStateEnum
+    remarks: Optional[str] = None
+
+
+class SingleTeacherAttendance(BaseModel):
+    teacher_id: str
+    status: TeacherAttendanceStateEnum
+    remarks: Optional[str] = None
+
+
+class DailyTeacherAttendanceBulkSubmit(BaseModel):
+    attendance_date: date
+    records: List[SingleTeacherAttendance] = Field(..., min_length=1)
+
+
+class TeacherAttendanceUpdate(BaseModel):
+    status: Optional[TeacherAttendanceStateEnum] = None
+    remarks: Optional[str] = None
+
+
+class TeacherAttendanceResponse(BaseModel):
+    id: int
+    teacher_id: str
+    attendance_date: date
+    status: str
+    remarks: Optional[str] = None
+
+    class Config:
+        from_attributes = True

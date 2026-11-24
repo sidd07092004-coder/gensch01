@@ -1,3 +1,4 @@
+from app.schemas.user import StudentResponse
 from pydantic import BaseModel, Field, field_validator
 from pydantic import StringConstraints
 from typing import Annotated
@@ -157,6 +158,7 @@ class EnrollmentResponse(BaseModel):
     class_section_id: int
     roll_number: int
     enrollment_status: str
+    student: Optional[StudentResponse]= None
 
     class Config:
         from_attributes = True
