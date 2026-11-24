@@ -4,7 +4,7 @@ from sqlalchemy import select, or_, and_
 from sqlalchemy.orm import selectinload
 from typing import List, Optional
 from datetime import date, datetime
-
+from app.schemas.user import TeacherResponse, StudentResponse
 from config.database import get_async_db
 from app.api.dependencies import require_teacher, get_current_user, user_is_super_admin
 from app.models.user import User, Teacher, Student
@@ -123,6 +123,11 @@ def _teacher_response(teacher: Teacher, user: User) -> TeacherResponse:
         joining_date=teacher.joining_date,
         qualification=teacher.qualification,
         base_salary=float(teacher.base_salary),
+        per_day_leave_deduction=(
+            float(teacher.per_day_leave_deduction)
+            if teacher.per_day_leave_deduction is not None
+            else None
+        ),
         status=teacher.status,
         unpaid_salary_balance=float(teacher.unpaid_salary_balance or 0),
         email=user.email,
@@ -206,7 +211,6 @@ async def my_classroom(
 ):
     teacher = await _teacher_or_403(db, user)
 
-    # Determine allowed class sections (primary assignment or explicit)
     assigned_sections = (
         await db.execute(
             select(TeacherClassAssignment.class_section_id)
@@ -226,14 +230,55 @@ async def my_classroom(
 
     query = (
         select(StudentAcademicEnrollment)
+        .options(selectinload(StudentAcademicEnrollment.student))
         .where(
             StudentAcademicEnrollment.class_section_id.in_(allowed),
             StudentAcademicEnrollment.enrollment_status == EnrollmentStatusEnum.ACTIVE.value,
         )
         .order_by(StudentAcademicEnrollment.roll_number)
     )
-    return (await db.execute(query)).scalars().all()
+    enrollments = (await db.execute(query)).scalars().all()
+    for e in enrollments:
+        if e.student is not None:
+            e.student.has_login = bool(e.student.user_id)
+    return enrollments
 
+@router.get("/students/{student_id}", response_model=StudentResponse)
+async def get_student_detail(
+    student_id: str,
+    db: AsyncSession = Depends(get_async_db),
+    user: User = Depends(require_teacher),
+):
+    teacher = await _teacher_or_403(db, user)
+    student = await db.get(Student, student_id)
+    if not student:
+        raise HTTPException(status_code=404, detail="Student not found")
+
+    if not user_is_super_admin(user):
+        assigned_sections = (
+            await db.execute(
+                select(TeacherClassAssignment.class_section_id)
+                .where(TeacherClassAssignment.teacher_id == str(teacher.id))
+            )
+        ).scalars().all()
+
+        enrollment_check = (
+            await db.execute(
+                select(StudentAcademicEnrollment.id).where(
+                    StudentAcademicEnrollment.student_id == student_id,
+                    StudentAcademicEnrollment.class_section_id.in_(assigned_sections),
+                )
+            )
+        ).scalar_one_or_none()
+
+        if not enrollment_check:
+            raise HTTPException(
+                status_code=403,
+                detail="Access Denied. Student is not in your assigned class sections.",
+            )
+
+    student.has_login = bool(student.user_id)
+    return student
 
 # =============================================================================
 # Attendance

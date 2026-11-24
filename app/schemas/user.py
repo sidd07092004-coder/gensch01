@@ -67,10 +67,13 @@ class TeacherCreate(BaseModel):
     joining_date: date
     qualification: Optional[str] = None
     base_salary: float = Field(0.0, ge=0)
+    per_day_leave_deduction: Optional[float] = Field(None, ge=0)
 
 
 class TeacherUpdate(BaseModel):
+    email: Optional[EmailStr] = None
     phone_number: Optional[str] = None
+    password: Optional[str] = Field(None, min_length=8, max_length=128)
     first_name: Optional[str] = None
     last_name: Optional[str] = None
     gender: Optional[GenderEnum] = None
@@ -78,6 +81,7 @@ class TeacherUpdate(BaseModel):
     joining_date: Optional[date] = None
     qualification: Optional[str] = None
     base_salary: Optional[float] = Field(None, ge=0)
+    per_day_leave_deduction: Optional[float] = Field(None, ge=0)
     status: Optional[TeacherStatusEnum] = None
 
 
@@ -91,6 +95,7 @@ class TeacherResponse(BaseModel):
     joining_date: date
     qualification: Optional[str] = None
     base_salary: float
+    per_day_leave_deduction: Optional[float] = None
     status: TeacherStatusEnum
     unpaid_salary_balance: float
     email: Optional[str] = None
@@ -103,12 +108,13 @@ class TeacherResponse(BaseModel):
 
 class StudentCreate(BaseModel):
     first_name: str
-    last_name: str
+    last_name: Optional[str] = None
     date_of_birth: date
     gender: GenderEnum
-    father_name: str
-    mother_name: str
+    father_name: Optional[str] = None
+    mother_name: Optional[str] = None
     guardian_phone: str
+    secondary_phone: Optional[str] = None
     address: str
     admission_date: date
     email: Optional[EmailStr] = None
@@ -124,6 +130,8 @@ class StudentUpdate(BaseModel):
     father_name: Optional[str] = None
     mother_name: Optional[str] = None
     guardian_phone: Optional[str] = None
+    secondary_phone: Optional[str] = None
+    phone_number: Optional[str] = None
     address: Optional[str] = None
     email: Optional[EmailStr] = None
     password: Optional[str] = Field(None, min_length=8, max_length=128)
@@ -133,14 +141,17 @@ class StudentResponse(BaseModel):
     id: str
     admission_number: str
     first_name: str
-    last_name: str
+    last_name: Optional[str] = None
     date_of_birth: date
     gender: Optional[str] = None
-    father_name: str
-    mother_name: str
+    father_name: Optional[str] = None
+    mother_name: Optional[str] = None
     guardian_phone: str
+    secondary_phone: Optional[str] = None
+    email: Optional[str] = None
     address: str
     admission_date: date
+    outstanding_balance: float = 0.0
     has_login: bool = False
 
     class Config:

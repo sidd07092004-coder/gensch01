@@ -309,5 +309,14 @@ FROM (VALUES
 ) AS expected(idx)
 LEFT JOIN pg_indexes i ON i.schemaname='public' AND i.indexname = expected.idx
 WHERE i.indexname IS NULL;
+ALTER TABLE teachers
+ADD COLUMN IF NOT EXISTS per_day_leave_deduction NUMERIC(10,2) DEFAULT NULL;
+ALTER TABLE students
+    ALTER COLUMN last_name DROP NOT NULL,
+    ALTER COLUMN father_name DROP NOT NULL,
+    ALTER COLUMN mother_name DROP NOT NULL,
+    ADD COLUMN IF NOT EXISTS secondary_phone VARCHAR(20),
+    ADD COLUMN IF NOT EXISTS email VARCHAR(255);
+
 
 \echo '=== Migration finished. Expect above: missing_indexes = 0 ==='
