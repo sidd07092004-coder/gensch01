@@ -3,7 +3,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, or_
 from app.schemas.auth import LoginRequest, TokenResponse
 from config.database import get_async_db
-from config.security import verify_password, hash_password
+from config.security import verify_password, hash_password, get_rsa_public_key_pem, resolve_incoming_password
 from app.models.user import User, Admin, Teacher, Student
 from app.api.rate_limit import rate_limit
 import jwt
@@ -19,6 +19,9 @@ router = APIRouter(prefix="/auth", tags=["Authentication Engine"])
 # user enumeration via response timing).
 _DUMMY_PASSWORD_HASH = hash_password("timing-equalizer-unknown-user")
 
+@router.get("/public-key")
+async def get_auth_public_key():
+    return {"algorithm": "RSA-OAEP-SHA256", "public_key": get_rsa_public_key_pem()}
 
 def create_access_token(data: dict, expires_delta: timedelta) -> str:
     to_encode = data.copy()
@@ -58,6 +61,13 @@ def _resolve_primary_role(user: User) -> str:
 @router.post("/login", response_model=TokenResponse, dependencies=[Depends(rate_limit(10, 60, scope="login"))])
 async def login(payload: LoginRequest, db: AsyncSession = Depends(get_async_db)):
     username = payload.username.strip()
+    try:
+        plain_password = resolve_incoming_password(payload.password)
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid encrypted credential payload. Refresh and try again.",
+        )
 
     user_query = select(User).where(
         or_(User.email == username, User.phone_number == username)
@@ -68,8 +78,7 @@ async def login(payload: LoginRequest, db: AsyncSession = Depends(get_async_db))
     # exists and is active, otherwise against the dummy hash — so the timing
     # and the 401 response are indistinguishable for both failure modes.
     password_hash = user.password_hash if (user and user.is_active) else _DUMMY_PASSWORD_HASH
-    password_ok = verify_password(payload.password, password_hash)
-
+    password_ok = verify_password(plain_password, password_hash)
     if not user or not user.is_active or not password_ok:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

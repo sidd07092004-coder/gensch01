@@ -68,6 +68,8 @@ class PermissionCode(str, enum.Enum):
     # ---- Staff / HR ----
     TEACHER_READ = "teacher:read"
     TEACHER_WRITE = "teacher:write"
+    TEACHER_ATTENDANCE_READ = "teacher_attendance:read"
+    TEACHER_ATTENDANCE_WRITE = "teacher_attendance:write"
 
     # ---- Exams ----
     EXAM_READ = "exam:read"
@@ -102,6 +104,7 @@ class PermissionCode(str, enum.Enum):
 
     # Wildcard: grants every permission. Reserved for super admin.
     ALL = "*"
+
 
 
 class TeacherStatusEnum(str, enum.Enum):

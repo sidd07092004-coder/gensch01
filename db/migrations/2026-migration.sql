@@ -318,5 +318,7 @@ ALTER TABLE students
     ADD COLUMN IF NOT EXISTS secondary_phone VARCHAR(20),
     ADD COLUMN IF NOT EXISTS email VARCHAR(255);
 
-
+ALTER TABLE system_notices
+    ADD COLUMN IF NOT EXISTS deactivation_date DATE DEFAULT NULL;
+    
 \echo '=== Migration finished. Expect above: missing_indexes = 0 ==='

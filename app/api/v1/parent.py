@@ -6,7 +6,7 @@ their children's profile, attendance, report card, fee statement, timetable,
 transport allocation, and role-targeted notices.  All endpoints are read-only
 and strictly scoped to the parent's own children.
 """
-from typing import List
+from typing import List, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -61,26 +61,67 @@ async def _own_student(db: AsyncSession, user: User, student_id: str) -> Student
         raise HTTPException(status_code=404, detail="Student not found")
     return student
 
-
-async def _latest_enrollment(db: AsyncSession, student: Student) -> StudentAcademicEnrollment | None:
-    return (
+@router.get("/child/{student_id}/sessions", response_model=List[dict])
+async def child_sessions(
+    student_id: UUID,
+    db: AsyncSession = Depends(get_async_db),
+    user: User = Depends(require_parent),
+):
+    student_id = str(student_id)
+    s = await _own_student(db, user, student_id)
+    rows = (
         await db.execute(
-            select(StudentAcademicEnrollment)
-            .where(StudentAcademicEnrollment.student_id == str(student.id))
-            .order_by(StudentAcademicEnrollment.id.desc())
+            select(StudentAcademicEnrollment, ClassSection, Class, Section, AcademicSession)
+            .join(ClassSection, ClassSection.id == StudentAcademicEnrollment.class_section_id)
+            .join(Class, Class.id == ClassSection.class_id)
+            .join(Section, Section.id == ClassSection.section_id)
+            .join(AcademicSession, AcademicSession.id == ClassSection.academic_session_id)
+            .where(StudentAcademicEnrollment.student_id == str(s.id))
+            .order_by(AcademicSession.start_date.desc(), StudentAcademicEnrollment.id.desc())
         )
+    ).all()
+    return [
+        {
+            "academic_session_id": sess.id,
+            "session_name": sess.session_name,
+            "is_current": sess.is_current,
+            "enrollment_id": enroll.id,
+            "class_section_id": cs.id,
+            "class_name": cls.class_name,
+            "section_name": sec.section_name,
+            "roll_number": enroll.roll_number,
+            "enrollment_status": enroll.enrollment_status,
+        }
+        for enroll, cs, cls, sec, sess in rows
+    ]
+
+async def _latest_enrollment(
+    db: AsyncSession,
+    student: Student,
+    academic_session_id: Optional[int] = None,
+) -> StudentAcademicEnrollment | None:
+    query = select(StudentAcademicEnrollment).where(
+        StudentAcademicEnrollment.student_id == str(student.id)
+    )
+    if academic_session_id is not None:
+        query = query.join(
+            ClassSection, ClassSection.id == StudentAcademicEnrollment.class_section_id
+        ).where(ClassSection.academic_session_id == academic_session_id)
+    return (
+        await db.execute(query.order_by(StudentAcademicEnrollment.id.desc()))
     ).scalars().first()
 
 
 @router.get("/my-children", response_model=List[dict])
 async def my_children(
+    academic_session_id: Optional[int] = None,
     db: AsyncSession = Depends(get_async_db),
     user: User = Depends(require_parent),
 ):
     children = await _get_children(db, user)
     result = []
     for s in children:
-        enroll = await _latest_enrollment(db, s)
+        enroll = await _latest_enrollment(db, s, academic_session_id=academic_session_id)
         cs = await db.get(ClassSection, enroll.class_section_id) if enroll else None
         class_row = await db.get(Class, cs.class_id) if cs else None
         section_row = await db.get(Section, cs.section_id) if cs else None
@@ -95,6 +136,7 @@ async def my_children(
             "roll_number": enroll.roll_number if enroll else None,
             "class_name": class_row.class_name if class_row else None,
             "section_name": section_row.section_name if section_row else None,
+            "academic_session_id": session_row.id if session_row else None,
             "session": session_row.session_name if session_row else None,
             "enrollment_status": enroll.enrollment_status if enroll else None,
         })
@@ -127,12 +169,13 @@ async def child_profile(
 @router.get("/child/{student_id}/attendance", response_model=dict)
 async def child_attendance(
     student_id: UUID,
+    academic_session_id: Optional[int] = None,
     db: AsyncSession = Depends(get_async_db),
     user: User = Depends(require_parent),
 ):
     student_id = str(student_id)
     s = await _own_student(db, user, student_id)
-    enroll = await _latest_enrollment(db, s)
+    enroll = await _latest_enrollment(db, s, academic_session_id=academic_session_id)
     if not enroll:
         return {"enrollment_id": None, "total_days": 0, "percentage": 0.0, "breakdown": {}}
     logs = (
@@ -160,14 +203,15 @@ async def child_attendance(
 @router.get("/child/{student_id}/report-card", response_model=dict)
 async def child_report_card(
     student_id: UUID,
+    academic_session_id: Optional[int] = None,
     db: AsyncSession = Depends(get_async_db),
     user: User = Depends(require_parent),
 ):
     student_id = str(student_id)
     s = await _own_student(db, user, student_id)
-    enroll = await _latest_enrollment(db, s)
+    enroll = await _latest_enrollment(db, s, academic_session_id=academic_session_id)
     if not enroll:
-        raise HTTPException(status_code=404, detail="No enrollment found")
+        raise HTTPException(status_code=404, detail="No enrollment found for the selected session")
     rows = (
         await db.execute(
             select(AcademicGrade, ExamSchedule, ClassSubject, Subject)
@@ -203,9 +247,10 @@ async def child_report_card(
     cs = await db.get(ClassSection, enroll.class_section_id)
     class_row = await db.get(Class, cs.class_id) if cs else None
     section_row = await db.get(Section, cs.section_id) if cs else None
+    full_name = f"{s.first_name} {s.last_name}".strip() if s.last_name else s.first_name
     return {
         "student_id": str(s.id),
-        "student_name": f"{s.first_name} {s.last_name}",
+        "student_name": full_name,
         "enrollment_id": enroll.id,
         "class_name": class_row.class_name if class_row else None,
         "section_name": section_row.section_name if section_row else None,
@@ -218,18 +263,21 @@ async def child_report_card(
 @router.get("/child/{student_id}/fees", response_model=List[dict])
 async def child_fees(
     student_id: UUID,
+    academic_session_id: Optional[int] = None,
     db: AsyncSession = Depends(get_async_db),
     user: User = Depends(require_parent),
 ):
     student_id = str(student_id)
     s = await _own_student(db, user, student_id)
-    enrollments = (
-        await db.execute(
-            select(StudentAcademicEnrollment.id).where(
-                StudentAcademicEnrollment.student_id == str(s.id)
-            )
-        )
-    ).scalars().all()
+    enroll_q = select(StudentAcademicEnrollment.id).where(
+        StudentAcademicEnrollment.student_id == str(s.id)
+    )
+    if academic_session_id is not None:
+        enroll_q = enroll_q.join(
+            ClassSection, ClassSection.id == StudentAcademicEnrollment.class_section_id
+        ).where(ClassSection.academic_session_id == academic_session_id)
+
+    enrollments = (await db.execute(enroll_q)).scalars().all()
     if not enrollments:
         return []
     fees = (
@@ -256,12 +304,13 @@ async def child_fees(
 @router.get("/child/{student_id}/timetable", response_model=List[dict])
 async def child_timetable(
     student_id: UUID,
+    academic_session_id: Optional[int] = None,
     db: AsyncSession = Depends(get_async_db),
     user: User = Depends(require_parent),
 ):
     student_id = str(student_id)
     s = await _own_student(db, user, student_id)
-    enroll = await _latest_enrollment(db, s)
+    enroll = await _latest_enrollment(db, s, academic_session_id=academic_session_id)
     if not enroll:
         return []
     slots = (
@@ -293,18 +342,21 @@ async def child_timetable(
 @router.get("/child/{student_id}/transport", response_model=dict)
 async def child_transport(
     student_id: UUID,
+    academic_session_id: Optional[int] = None,
     db: AsyncSession = Depends(get_async_db),
     user: User = Depends(require_parent),
 ):
     student_id = str(student_id)
     s = await _own_student(db, user, student_id)
+    query = select(StudentTransportAllocation).where(
+        StudentTransportAllocation.student_id == str(s.id),
+        StudentTransportAllocation.is_active.is_(True),
+    )
+    if academic_session_id is not None:
+        query = query.where(StudentTransportAllocation.academic_session_id == academic_session_id)
+
     alloc = (
-        await db.execute(
-            select(StudentTransportAllocation).where(
-                StudentTransportAllocation.student_id == str(s.id),
-                StudentTransportAllocation.is_active.is_(True),
-            )
-        )
+        await db.execute(query.order_by(StudentTransportAllocation.id.desc()))
     ).scalars().first()
     if not alloc:
         return {"allocated": False}
@@ -312,6 +364,7 @@ async def child_transport(
     route = await db.get(BusRoute, alloc.route_id) if alloc.route_id else None
     return {
         "allocated": True,
+        "academic_session_id": alloc.academic_session_id,
         "route_name": route.route_name if route else None,
         "vehicle_number": route.vehicle_number if route else None,
         "driver_name": route.driver_name if route else None,
@@ -327,12 +380,19 @@ async def child_notices(
     user: User = Depends(require_parent),
 ):
     student_id = str(student_id)
-    # A parent sees notices targeted at PARENT roles and universal (ALL) notices.
+    # A parent sees non-expired notices targeted at PARENT and universal (ALL) roles.
     await _own_student(db, user, student_id)
+    today = date.today()
     notices = (
         await db.execute(
             select(SystemNotice)
-            .where(SystemNotice.target_role.in_([NoticeTargetEnum.PARENT.value, NoticeTargetEnum.ALL.value]))
+            .where(
+                SystemNotice.target_role.in_([NoticeTargetEnum.PARENT.value, NoticeTargetEnum.ALL.value]),
+                or_(
+                    SystemNotice.deactivation_date.is_(None),
+                    SystemNotice.deactivation_date >= today,
+                ),
+            )
             .order_by(SystemNotice.published_at.desc())
         )
     ).scalars().all()
@@ -343,6 +403,7 @@ async def child_notices(
             "content": n.content,
             "target_role": n.target_role,
             "published_at": n.published_at,
+            "deactivation_date": n.deactivation_date,
         }
         for n in notices
     ]
