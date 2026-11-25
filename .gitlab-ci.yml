@@ -74,6 +74,7 @@ build_and_deploy:
         -e ALGORITHM="HS256" \
         -e ACCESS_TOKEN_EXPIRE_MINUTES="30" \
         -e JWT_EXPIRY_HOURS="8" \
+        -e CORS_ORIGINS="$CORS_ORIGINS" \
         -e SEED_ADMIN_EMAIL="$SEED_ADMIN_EMAIL" \
         -e SEED_ADMIN_PASSWORD="$SEED_ADMIN_PASSWORD" \
         -e SEED_ADMIN_PHONE="$SEED_ADMIN_PHONE" \
