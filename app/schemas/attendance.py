@@ -68,3 +68,22 @@ class TeacherAttendanceResponse(BaseModel):
 
     class Config:
         from_attributes = True
+
+class TeacherLeaveApply(BaseModel):
+    leave_type: str = Field(..., min_length=2, max_length=50, examples=["CASUAL", "SICK", "EARNED", "UNPAID"])
+    start_date: date
+    end_date: date
+    reason: str = Field(..., min_length=3, max_length=500)
+
+
+class TeacherLeaveResponse(BaseModel):
+    id: int
+    teacher_id: str
+    leave_type: Optional[str] = None
+    start_date: date
+    end_date: date
+    reason: Optional[str] = None
+    status: str
+
+    class Config:
+        from_attributes = True

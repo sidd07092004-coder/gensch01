@@ -21,7 +21,7 @@ from sqlalchemy.orm import selectinload
 from sqlalchemy.exc import IntegrityError
 
 from config.database import get_async_db
-from config.security import hash_password, validate_password_strength
+from config.security import hash_password, validate_password_strength, resolve_incoming_password
 from app.api.dependencies import (
     require_admin,
     require_any_staff,
@@ -178,6 +178,13 @@ MAX_IMAGE_UPLOAD_BYTES = 10 * 1024 * 1024      # 10 MB
 MAX_VIDEO_UPLOAD_BYTES = 100 * 1024 * 1024     # 100 MB
 MAGIC_CHECK_BYTES = 12
 
+def _decrypt_and_validate_password(raw_or_encrypted: str) -> str:
+    try:
+        plain = resolve_incoming_password(raw_or_encrypted)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    validate_password_strength(plain)
+    return plain
 
 def _canonical_extension(content_type: str) -> str | None:
     """Map a declared media type to a whitelisted extension.
@@ -636,6 +643,7 @@ async def delete_class_subject(cs_id: int, db: AsyncSession = Depends(get_async_
 
 @router.post("/admins", response_model=AdminResponse, status_code=201, dependencies=[Depends(require_admin)])
 async def onboard_admin(payload: AdminCreate, db: AsyncSession = Depends(get_async_db)):
+    plain_password = _decrypt_and_validate_password(payload.password)
     validate_password_strength(payload.password)
     email_exists = await db.execute(select(User).where(User.email == payload.email))
     if email_exists.scalar_one_or_none():
@@ -648,7 +656,7 @@ async def onboard_admin(payload: AdminCreate, db: AsyncSession = Depends(get_asy
     user = User(
         email=payload.email,
         phone_number=payload.phone_number,
-        password_hash=hash_password(payload.password),
+        password_hash=hash_password(plain_password),
     )
     db.add(user)
     await db.commit()
@@ -747,8 +755,8 @@ async def update_admin(
             raise HTTPException(status_code=400, detail="Phone number already registered")
         admin.user.phone_number = data["phone_number"]
     if data.get("password") is not None:
-        validate_password_strength(data["password"])
-        admin.user.password_hash = hash_password(data["password"])
+        plain_password = _decrypt_and_validate_password(data["password"])
+        admin.user.password_hash = hash_password(plain_password)
     await db.commit()
     await db.refresh(admin)
     return AdminResponse(
@@ -826,6 +834,34 @@ async def deactivate_admin(
         is_active=admin.user.is_active if admin.user else False,
     )
 
+@router.patch("/admins/{admin_id}/activate", response_model=AdminResponse, dependencies=[Depends(require_super_admin)])
+async def activate_admin(
+    admin_id: UUID,
+    db: AsyncSession = Depends(get_async_db),
+):
+    admin_id = str(admin_id)
+    result = await db.execute(
+        select(Admin).options(selectinload(Admin.user)).where(Admin.id == admin_id)
+    )
+    admin = result.scalar_one_or_none()
+    if not admin:
+        raise HTTPException(status_code=404, detail="Admin not found")
+    if not admin.user:
+        raise HTTPException(status_code=400, detail="Admin record has no linked user account")
+
+    admin.user.is_active = True
+    await db.commit()
+    await db.refresh(admin)
+    return AdminResponse(
+        id=str(admin.id),
+        first_name=admin.first_name,
+        last_name=admin.last_name,
+        designation=admin.designation,
+        email=admin.user.email,
+        phone_number=admin.user.phone_number,
+        is_active=admin.user.is_active,
+    )
+
 
 @router.post("/teachers", response_model=TeacherResponse, status_code=201, dependencies=[Depends(require_permission("teacher:write"))])
 async def onboard_teacher(
@@ -833,6 +869,7 @@ async def onboard_teacher(
     db: AsyncSession = Depends(get_async_db),
     current_user: User = Depends(get_current_user),
 ):
+    plain_password = _decrypt_and_validate_password(payload.password)
     if payload.per_day_leave_deduction is not None and not user_is_super_admin(current_user):
         raise HTTPException(
             status_code=403,
@@ -853,7 +890,7 @@ async def onboard_teacher(
     user = User(
         email=payload.email,
         phone_number=payload.phone_number,
-        password_hash=hash_password(payload.password),
+        password_hash=hash_password(plain_password),
     )
     db.add(user)
     await db.commit()
@@ -1006,7 +1043,7 @@ async def onboard_student(
 
     if password is not None and password.strip() != "":
         try:
-            validate_password_strength(password)
+            password = _decrypt_and_validate_password(password)
         except ValueError as e:
             raise HTTPException(status_code=422, detail=str(e))
     else:
@@ -1227,11 +1264,11 @@ async def update_student(student_id: UUID, payload: StudentUpdate, db: AsyncSess
 
     if password:
         try:
-            validate_password_strength(password)
+            plain_password = _decrypt_and_validate_password(password)
         except ValueError as e:
             raise HTTPException(status_code=422, detail=str(e))
         if student.user:
-            student.user.password_hash = hash_password(password)
+            student.user.password_hash = hash_password(plain_password)
 
     await db.commit()
     result = await db.execute(
@@ -1294,9 +1331,13 @@ async def get_teacher(teacher_id: UUID, db: AsyncSession = Depends(get_async_db)
         raise HTTPException(status_code=404, detail="Teacher not found")
     return _teacher_response(teacher, teacher.user)
 
-
 @router.post("/teachers/{teacher_id}", response_model=TeacherResponse, dependencies=[Depends(require_permission("teacher:write"))])
-async def update_teacher(teacher_id: UUID, payload: TeacherUpdate, db: AsyncSession = Depends(get_async_db)):
+async def update_teacher(
+    teacher_id: UUID,
+    payload: TeacherUpdate,
+    db: AsyncSession = Depends(get_async_db),
+    current_user: User = Depends(get_current_user),
+):
     teacher_id = str(teacher_id)
     result = await db.execute(
         select(Teacher).options(selectinload(Teacher.user)).where(Teacher.id == teacher_id)
@@ -1336,11 +1377,8 @@ async def update_teacher(teacher_id: UUID, payload: TeacherUpdate, db: AsyncSess
             teacher.user.email = email
 
         if password is not None:
-            try:
-                validate_password_strength(password)
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail=str(exc))
-            teacher.user.password_hash = hash_password(password)
+            plain_password = _decrypt_and_validate_password(password)
+            teacher.user.password_hash = hash_password(plain_password)
 
     if "gender" in data and data["gender"] is not None:
         data["gender"] = data["gender"].value
@@ -1359,77 +1397,17 @@ async def update_teacher(teacher_id: UUID, payload: TeacherUpdate, db: AsyncSess
 
 
 @router.put("/teachers/{teacher_id}", response_model=TeacherResponse, dependencies=[Depends(require_permission("teacher:write"))])
-async def put_teacher(teacher_id: UUID, payload: TeacherUpdate, db: AsyncSession = Depends(get_async_db)):
-    """Proper PUT update for a teacher (mirrors the legacy POST-based update)."""
-    teacher_id = str(teacher_id)
-    result = await db.execute(
-        select(Teacher).options(selectinload(Teacher.user)).where(Teacher.id == teacher_id)
-    )
-    teacher = result.scalar_one_or_none()
-    if not teacher:
-        raise HTTPException(status_code=404, detail="Teacher not found")
-
-    data = payload.model_dump(exclude_unset=True)
-    if "per_day_leave_deduction" in data and not user_is_super_admin(current_user):
-        raise HTTPException(
-            status_code=403,
-            detail="Only a Super Admin can set or modify per-day leave deduction rates.",
-        )
-    phone_number = data.pop("phone_number", None)
-    password = data.pop("password", None)
-    email = data.pop("email", None)
-
-    if teacher.user:
-        if phone_number is not None and phone_number != teacher.user.phone_number:
-            if phone_number != "":
-                dup = await db.execute(
-                    select(User).where(User.phone_number == phone_number, User.id != teacher.user.id)
-                )
-                if dup.scalar_one_or_none():
-                    raise HTTPException(status_code=400, detail="Phone number already registered")
-                teacher.user.phone_number = phone_number
-            else:
-                teacher.user.phone_number = None
-
-        if email is not None and email != teacher.user.email:
-            dup = await db.execute(
-                select(User).where(User.email == email, User.id != teacher.user.id)
-            )
-            if dup.scalar_one_or_none():
-                raise HTTPException(status_code=400, detail="Email already registered")
-            teacher.user.email = email
-
-        if password is not None:
-            try:
-                validate_password_strength(password)
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail=str(exc))
-            teacher.user.password_hash = hash_password(password)
-
-    if "gender" in data and data["gender"] is not None:
-        data["gender"] = data["gender"].value
-    if "status" in data and data["status"] is not None:
-        data["status"] = data["status"].value
-
-    for k, v in data.items():
-        setattr(teacher, k, v)
-
-    await db.commit()
-    result = await db.execute(
-        select(Teacher).options(selectinload(Teacher.user)).where(Teacher.id == teacher_id)
-    )
-    teacher = result.scalar_one()
-    return _teacher_response(teacher, teacher.user)
-
+async def put_teacher(
+    teacher_id: UUID,
+    payload: TeacherUpdate,
+    db: AsyncSession = Depends(get_async_db),
+    current_user: User = Depends(get_current_user),
+):
+    return await update_teacher(teacher_id, payload, db, current_user)
 
 @router.delete("/teachers/{teacher_id}", response_model=TeacherResponse, dependencies=[Depends(require_permission("teacher:write"))])
 async def deactivate_teacher(teacher_id: UUID, db: AsyncSession = Depends(get_async_db)):
-    """Soft-deactivate a teacher: disable login and mark status LEFT.
 
-    The teachers table has no `is_active` column; the login lives on the linked
-    user row. A hard delete would cascade through salary ledger, performance
-    logs and timetable history, so we deactivate and preserve the record.
-    """
     teacher_id = str(teacher_id)
     result = await db.execute(
         select(Teacher).options(selectinload(Teacher.user)).where(Teacher.id == teacher_id)
@@ -2813,14 +2791,18 @@ async def enroll_application(app_id: UUID, payload: ApplicationEnrollRequest, db
     email = payload.email or app.email
     if email and payload.password:
         try:
-            validate_password_strength(payload.password)
-        except ValueError as e:
-            raise HTTPException(status_code=422, detail=str(e))
+            plain_password = _decrypt_and_validate_password(payload.password)
+        except HTTPException as e:
+            raise HTTPException(status_code=422, detail=e.detail)
         existing_user = (await db.execute(select(User).where(User.email == email))).scalar_one_or_none()
         if existing_user:
             raise HTTPException(status_code=400, detail="A user with this email already exists")
-        user = User(email=email, phone_number=payload.guardian_phone or app.guardian_phone,
-                    password_hash=hash_password(payload.password), is_active=True)
+        user = User(
+            email=email,
+            phone_number=payload.guardian_phone or app.guardian_phone,
+            password_hash=hash_password(plain_password),
+            is_active=True,
+        )
         db.add(user)
         await db.flush()
         from app.models.user import Role as _Role

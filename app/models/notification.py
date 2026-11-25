@@ -1,9 +1,9 @@
 """School notices / notifications broadcast to a target role."""
 import enum
-from datetime import datetime
+from datetime import datetime, date
 from typing import Optional
 
-from sqlalchemy import String, Integer, Text, DateTime, func
+from sqlalchemy import String, Integer, Text, DateTime, Date,func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base
@@ -27,3 +27,4 @@ class SystemNotice(Base):
     published_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.current_timestamp(), nullable=False
     )
+    deactivation_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)

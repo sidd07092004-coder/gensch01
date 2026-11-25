@@ -6,12 +6,11 @@ PARENT audience when there are outstanding dues.
 """
 from datetime import date
 
-from sqlalchemy import select, func
+from sqlalchemy import select, delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.user import Student
 from app.models.enrolment import StudentAcademicEnrollment
-from app.models.accounting import FeeLedgerAdjustment, StudentMonthlyFeeStatus, FeeStatusEnum
+from app.models.accounting import StudentMonthlyFeeStatus, FeeStatusEnum
 from app.models.notification import SystemNotice, NoticeTargetEnum
 
 
@@ -82,9 +81,14 @@ class NotificationCronService:
 
     @staticmethod
     async def maintenance_cleanup(db: AsyncSession) -> dict:
-        """Placeholder for general notice maintenance in the new schema.
-
-        The new notice model removes per-student expiry/archive, so this simply
-        returns an informational summary for now.
-        """
-        return {"status": "OK", "detail": "No archival required by current notice design."}
+        today = date.today()
+        stmt = delete(SystemNotice).where(
+            SystemNotice.deactivation_date.is_not(None),
+            SystemNotice.deactivation_date < today,
+        )
+        res = await db.execute(stmt)
+        await db.commit()
+        return {
+            "status": "OK",
+            "expired_notices_removed": res.rowcount or 0,
+        }

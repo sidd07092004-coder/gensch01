@@ -164,6 +164,18 @@ class SalaryHistoryResponse(BaseModel):
     class Config:
         from_attributes = True
 
+class TeacherMySalarySummaryResponse(BaseModel):
+    teacher_id: str
+    employee_code: str
+    teacher_name: str
+    base_salary: float
+    per_day_leave_deduction: Optional[float] = None
+    unpaid_salary_balance: float
+    total_credited: float
+    total_deductions: float
+    total_paid_out: float
+    ledger_transactions: List[SalaryLedgerEntryResponse]
+    salary_periods: List[SalaryHistoryResponse]
 
 # --- Payroll update payloads (ledger rows stay immutable; metadata only) ---
 

@@ -476,6 +476,44 @@ async def list_transport_allocations(db: AsyncSession = Depends(get_async_db)):
         for a, fn, ln, rn in rows
     ]
 
+@router.patch(
+    "/transport/allocations/{allocation_id}/deallocate",
+    status_code=200,
+    dependencies=[Depends(require_permission("transport:write"))],
+)
+async def deallocate_transport(allocation_id: int, db: AsyncSession = Depends(get_async_db)):
+    alloc = await db.get(StudentTransportAllocation, allocation_id)
+    if not alloc:
+        raise HTTPException(status_code=404, detail="Transport allocation not found")
+    if not alloc.is_active:
+        return {"status": "success", "message": "Transport allocation is already inactive", "id": alloc.id}
+    alloc.is_active = False
+    await db.commit()
+    await db.refresh(alloc)
+    return {
+        "status": "success",
+        "message": "Student deallocated from transport route",
+        "id": alloc.id,
+        "student_id": str(alloc.student_id),
+        "route_id": alloc.route_id,
+        "academic_session_id": alloc.academic_session_id,
+        "is_active": alloc.is_active,
+    }
+
+
+@router.delete(
+    "/transport/allocations/{allocation_id}",
+    status_code=200,
+    dependencies=[Depends(require_permission("transport:write"))],
+)
+async def delete_transport_allocation(allocation_id: int, db: AsyncSession = Depends(get_async_db)):
+    alloc = await db.get(StudentTransportAllocation, allocation_id)
+    if not alloc:
+        raise HTTPException(status_code=404, detail="Transport allocation not found")
+    await db.delete(alloc)
+    await db.commit()
+    return {"status": "success", "message": "Transport allocation removed"}
+
 
 # =============================================================================
 # Library
@@ -706,7 +744,6 @@ async def list_timetable_slots(
         for s in rows
     ]
 
-
 @router.put("/timetable/slots/{slot_id}", dependencies=[Depends(require_permission("timetable:write"))])
 async def update_timetable_slot(slot_id: int, payload: TimetableSlotCreate, db: AsyncSession = Depends(get_async_db)):
     slot = await db.get(TimetableSlot, slot_id)
@@ -790,7 +827,7 @@ async def update_department(dept_id: int, payload: DepartmentUpdate, db: AsyncSe
     return dept
 
 
-@router.delete("/rstaff/departments/{dept_id}", status_code=200, dependencies=[Depends(require_permission("teacher:write"))])
+@router.delete("/rstaff/depart ments/{dept_id}", status_code=200, dependencies=[Depends(require_permission("teacher:write"))])
 async def delete_department(dept_id: int, db: AsyncSession = Depends(get_async_db)):
     dept = await db.get(StaffDepartment, dept_id)
     if not dept:

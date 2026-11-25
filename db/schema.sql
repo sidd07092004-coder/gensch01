@@ -395,7 +395,8 @@ CREATE TABLE system_notices (
     title        VARCHAR(200) NOT NULL,
     content      TEXT NOT NULL,
     target_role  VARCHAR(20),
-    published_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+    published_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    deactivation_date DATE,
 );
 
 CREATE TABLE holidays (

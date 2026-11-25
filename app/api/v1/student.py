@@ -14,7 +14,7 @@ from app.models.attendance import StudentAttendanceLog, AttendanceStateEnum
 from app.models.grade import AcademicGrade, ExamSchedule, ExamTerm
 from app.models.accounting import StudentMonthlyFeeStatus, FeeLedgerAdjustment, FeeStatusEnum
 from app.models.grade import ExamTerm, StudentPerformanceLog
-
+from app.models.operations import StudentTransportAllocation, BusRoute, BusStop, TimetableSlot
 from app.schemas.attendance import AttendanceSummaryResponse
 from app.schemas.grade import ReportCardResponse, TermReport, SubjectGradeDetail
 from app.schemas.accounting import MonthlyFeeStatusResponse
@@ -30,6 +30,56 @@ async def _get_student_for_user(db: AsyncSession, user: User) -> Student:
         raise HTTPException(status_code=404, detail="Student profile not found for account")
     return student
 
+async def _resolve_student_enrollment(
+    db: AsyncSession,
+    student: Student,
+    academic_session_id: Optional[int] = None,
+    active_only: bool = False,
+) -> Optional[StudentAcademicEnrollment]:
+    query = select(StudentAcademicEnrollment).where(
+        StudentAcademicEnrollment.student_id == str(student.id)
+    )
+    if academic_session_id is not None:
+        query = query.join(
+            ClassSection, ClassSection.id == StudentAcademicEnrollment.class_section_id
+        ).where(ClassSection.academic_session_id == academic_session_id)
+    elif active_only:
+        query = query.where(StudentAcademicEnrollment.enrollment_status == "ACTIVE")
+    return (
+        await db.execute(query.order_by(StudentAcademicEnrollment.id.desc()))
+    ).scalars().first()
+
+@router.get("/sessions", response_model=List[dict])
+async def my_sessions(
+    db: AsyncSession = Depends(get_async_db),
+    user: User = Depends(require_student),
+):
+    student = await _get_student_for_user(db, user)
+    rows = (
+        await db.execute(
+            select(StudentAcademicEnrollment, ClassSection, Class, Section, AcademicSession)
+            .join(ClassSection, ClassSection.id == StudentAcademicEnrollment.class_section_id)
+            .join(Class, Class.id == ClassSection.class_id)
+            .join(Section, Section.id == ClassSection.section_id)
+            .join(AcademicSession, AcademicSession.id == ClassSection.academic_session_id)
+            .where(StudentAcademicEnrollment.student_id == str(student.id))
+            .order_by(AcademicSession.start_date.desc(), StudentAcademicEnrollment.id.desc())
+        )
+    ).all()
+    return [
+        {
+            "academic_session_id": sess.id,
+            "session_name": sess.session_name,
+            "is_current": sess.is_current,
+            "enrollment_id": enroll.id,
+            "class_section_id": cs.id,
+            "class_name": cls.class_name,
+            "section_name": sec.section_name,
+            "roll_number": enroll.roll_number,
+            "enrollment_status": enroll.enrollment_status,
+        }
+        for enroll, cs, cls, sec, sess in rows
+    ]
 
 @router.get("/profile", status_code=200)
 async def get_my_profile(
@@ -88,22 +138,19 @@ async def my_enrollments(
 
 @router.get("/attendance", response_model=AttendanceSummaryResponse)
 async def my_attendance(
+    academic_session_id: Optional[int] = None,
     db: AsyncSession = Depends(get_async_db),
     user: User = Depends(require_student),
 ):
     student = await _get_student_for_user(db, user)
-    enrollment = (
-        await db.execute(
-            select(StudentAcademicEnrollment)
-            .where(
-                StudentAcademicEnrollment.student_id == str(student.id),
-                StudentAcademicEnrollment.enrollment_status == "ACTIVE",
-            )
-            .order_by(StudentAcademicEnrollment.id.desc())
-        )
-    ).scalars().first()
+    enrollment = await _resolve_student_enrollment(
+        db,
+        student,
+        academic_session_id=academic_session_id,
+        active_only=(academic_session_id is None),
+    )
     if not enrollment:
-        raise HTTPException(status_code=404, detail="No active enrollment found")
+        raise HTTPException(status_code=404, detail="No enrollment found for the selected session")
 
     logs = (
         await db.execute(
@@ -114,7 +161,6 @@ async def my_attendance(
     ).scalars().all()
 
     counts = {"PRESENT": 0, "ABSENT": 0, "LATE": 0, "EXCUSED": 0}
-    total_days = len(logs)
     for log in logs:
         key = (log.status or "").upper()
         if key in counts:
@@ -136,17 +182,14 @@ async def my_attendance(
 
 @router.get("/attendance/history", response_model=List[dict])
 async def my_attendance_history(
+    academic_session_id: Optional[int] = None,
     db: AsyncSession = Depends(get_async_db),
     user: User = Depends(require_student),
 ):
     student = await _get_student_for_user(db, user)
-    enrollment = (
-        await db.execute(
-            select(StudentAcademicEnrollment)
-            .where(StudentAcademicEnrollment.student_id == str(student.id))
-            .order_by(StudentAcademicEnrollment.id.desc())
-        )
-    ).scalars().first()
+    enrollment = await _resolve_student_enrollment(
+        db, student, academic_session_id=academic_session_id
+    )
     if not enrollment:
         return []
     logs = (
@@ -169,19 +212,16 @@ async def my_attendance_history(
 
 @router.get("/report-card", response_model=ReportCardResponse)
 async def my_report_card(
+    academic_session_id: Optional[int] = None,
     db: AsyncSession = Depends(get_async_db),
     user: User = Depends(require_student),
 ):
     student = await _get_student_for_user(db, user)
-    enrollment = (
-        await db.execute(
-            select(StudentAcademicEnrollment)
-            .where(StudentAcademicEnrollment.student_id == str(student.id))
-            .order_by(StudentAcademicEnrollment.id.desc())
-        )
-    ).scalars().first()
+    enrollment = await _resolve_student_enrollment(
+        db, student, academic_session_id=academic_session_id
+    )
     if not enrollment:
-        raise HTTPException(status_code=404, detail="No enrollment found")
+        raise HTTPException(status_code=404, detail="No enrollment found for the selected session")
 
     rows = (
         await db.execute(
@@ -233,10 +273,15 @@ async def my_report_card(
     cs = await db.get(ClassSection, enrollment.class_section_id)
     class_row = await db.get(Class, cs.class_id) if cs else None
     section_row = await db.get(Section, cs.section_id) if cs else None
+    full_name = (
+        f"{student.first_name} {student.last_name}".strip()
+        if student.last_name
+        else student.first_name
+    )
 
     return ReportCardResponse(
         student_id=str(student.id),
-        student_name=f"{student.first_name} {student.last_name}",
+        student_name=full_name,
         enrollment_id=enrollment.id,
         class_name=class_row.class_name if class_row else None,
         section_name=section_row.section_name if section_row else None,
@@ -247,18 +292,29 @@ async def my_report_card(
     )
 
 
+async def _student_enrollment_ids(
+    db: AsyncSession,
+    student: Student,
+    academic_session_id: Optional[int] = None,
+) -> List[int]:
+    query = select(StudentAcademicEnrollment.id).where(
+        StudentAcademicEnrollment.student_id == str(student.id)
+    )
+    if academic_session_id is not None:
+        query = query.join(
+            ClassSection, ClassSection.id == StudentAcademicEnrollment.class_section_id
+        ).where(ClassSection.academic_session_id == academic_session_id)
+    return list((await db.execute(query)).scalars().all())
+
+
 @router.get("/fees/statement", response_model=List[dict])
 async def my_fee_statement(
+    academic_session_id: Optional[int] = None,
     db: AsyncSession = Depends(get_async_db),
     user: User = Depends(require_student),
 ):
     student = await _get_student_for_user(db, user)
-    enrollments = (
-        await db.execute(
-            select(StudentAcademicEnrollment.id)
-            .where(StudentAcademicEnrollment.student_id == str(student.id))
-        )
-    ).scalars().all()
+    enrollments = await _student_enrollment_ids(db, student, academic_session_id)
     if not enrollments:
         return []
 
@@ -285,16 +341,12 @@ async def my_fee_statement(
 
 @router.get("/fees/ledger", response_model=List[dict])
 async def my_fee_ledger(
+    academic_session_id: Optional[int] = None,
     db: AsyncSession = Depends(get_async_db),
     user: User = Depends(require_student),
 ):
     student = await _get_student_for_user(db, user)
-    enrollments = (
-        await db.execute(
-            select(StudentAcademicEnrollment.id)
-            .where(StudentAcademicEnrollment.student_id == str(student.id))
-        )
-    ).scalars().all()
+    enrollments = await _student_enrollment_ids(db, student, academic_session_id)
     if not enrollments:
         return []
     adjustments = (
@@ -319,16 +371,12 @@ async def my_fee_ledger(
 
 @router.get("/my-performance-logs", response_model=List[dict])
 async def my_performance_logs(
+    academic_session_id: Optional[int] = None,
     db: AsyncSession = Depends(get_async_db),
     user: User = Depends(require_student),
 ):
     student = await _get_student_for_user(db, user)
-    enrollments = (
-        await db.execute(
-            select(StudentAcademicEnrollment.id)
-            .where(StudentAcademicEnrollment.student_id == str(student.id))
-        )
-    ).scalars().all()
+    enrollments = await _student_enrollment_ids(db, student, academic_session_id)
     if not enrollments:
         return []
     logs = (
@@ -348,3 +396,44 @@ async def my_performance_logs(
         }
         for log in logs
     ]
+
+@router.get("/my-transport", response_model=dict)
+async def my_transport(
+    academic_session_id: Optional[int] = None,
+    db: AsyncSession = Depends(get_async_db),
+    user: User = Depends(require_student),
+):
+    student = await _get_student_for_user(db, user)
+    query = select(StudentTransportAllocation).where(
+        StudentTransportAllocation.student_id == str(student.id),
+        StudentTransportAllocation.is_active.is_(True),
+    )
+    if academic_session_id is not None:
+        query = query.where(StudentTransportAllocation.academic_session_id == academic_session_id)
+    alloc = (
+        await db.execute(query.order_by(StudentTransportAllocation.id.desc()))
+    ).scalars().first()
+    if not alloc:
+        return {"allocated": False}
+
+    route = await db.get(BusRoute, alloc.route_id) if alloc.route_id else None
+    stop = await db.get(BusStop, alloc.stop_id) if alloc.stop_id else None
+    session_row = (
+        await db.get(AcademicSession, alloc.academic_session_id)
+        if alloc.academic_session_id
+        else None
+    )
+    return {
+        "allocated": True,
+        "allocation_id": alloc.id,
+        "academic_session_id": alloc.academic_session_id,
+        "session_name": session_row.session_name if session_row else None,
+        "route_id": alloc.route_id,
+        "route_name": route.route_name if route else None,
+        "vehicle_number": route.vehicle_number if route else None,
+        "driver_name": route.driver_name if route else None,
+        "driver_phone": route.driver_phone if route else None,
+        "stop_id": alloc.stop_id,
+        "stop_name": stop.stop_name if stop else None,
+        "monthly_fee": float(route.monthly_fee) if route and route.monthly_fee is not None else 0.0,
+    }

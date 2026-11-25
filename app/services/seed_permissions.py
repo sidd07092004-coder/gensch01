@@ -21,6 +21,8 @@ PERMISSION_LABELS = {
     PermissionCode.ADMISSION_REVIEW: ("Approve / reject admission applications", "Admission"),
     PermissionCode.TEACHER_READ: ("View staff records", "Staff"),
     PermissionCode.TEACHER_WRITE: ("Manage staff & assignments", "Staff"),
+    PermissionCode.TEACHER_ATTENDANCE_READ: ("View teacher attendance logs", "Staff"),
+    PermissionCode.TEACHER_ATTENDANCE_WRITE: ("Mark / edit teacher attendance", "Staff"),
     PermissionCode.EXAM_READ: ("View exams", "Exams"),
     PermissionCode.EXAM_WRITE: ("Manage exam terms & schedules", "Exams"),
     PermissionCode.FEE_READ: ("View fee structures, dues & receipts", "Fees"),
