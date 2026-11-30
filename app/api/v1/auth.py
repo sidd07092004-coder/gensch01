@@ -3,14 +3,22 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, or_
 from app.schemas.auth import LoginRequest, TokenResponse
 from config.database import get_async_db
-from config.security import verify_password, hash_password, get_rsa_public_key_pem, resolve_incoming_password
 from app.models.user import User, Admin, Teacher, Student
 from app.api.rate_limit import rate_limit
 import jwt
 from datetime import datetime, timedelta
-
+from app.api.dependencies import get_current_user, _granted_permission_codes
+from app.models.user import PermissionCode
 from config.settings import SECRET_KEY, JWT_ALGORITHM, JWT_EXPIRY_HOURS
-
+from config.security import (
+    verify_password,
+    hash_password,
+    get_rsa_public_key_pem,
+    resolve_incoming_password,
+    validate_password_strength,
+)
+from app.api.dependencies import get_current_user
+from app.schemas.auth import LoginRequest, TokenResponse, ChangePasswordRequest
 router = APIRouter(prefix="/auth", tags=["Authentication Engine"])
 
 # Pre-computed bcrypt hash of a random value. When the submitted username does
@@ -28,7 +36,6 @@ def create_access_token(data: dict, expires_delta: timedelta) -> str:
     expire = datetime.utcnow() + expires_delta
     to_encode.update({"exp": expire})
     return jwt.encode(to_encode, SECRET_KEY, algorithm=JWT_ALGORITHM)
-
 
 def _resolve_primary_role(user: User) -> str:
     """Resolve the most specific role granted to the user.
@@ -91,3 +98,68 @@ async def login(payload: LoginRequest, db: AsyncSession = Depends(get_async_db))
         timedelta(hours=JWT_EXPIRY_HOURS),
     )
     return {"access_token": token, "token_type": "bearer", "role": role}
+
+@router.post("/change-password", status_code=status.HTTP_200_OK, dependencies=[Depends(rate_limit(10, 60, scope="change_password"))])
+async def change_password(
+    payload: ChangePasswordRequest,
+    db: AsyncSession = Depends(get_async_db),
+    current_user: User = Depends(get_current_user),
+):
+    try:
+        plain_old = resolve_incoming_password(payload.old_password)
+        plain_new = resolve_incoming_password(payload.new_password)
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid encrypted credential payload. Refresh and try again.",
+        )
+
+    if not verify_password(plain_old, current_user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Current password is incorrect",
+        )
+
+    if verify_password(plain_new, current_user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="New password must be different from the current password",
+        )
+
+    validate_password_strength(plain_new)
+
+    current_user.password_hash = hash_password(plain_new)
+    await db.commit()
+
+    return {"status": "success", "message": "Password updated successfully"}
+
+@router.get("/me/permissions")
+async def get_my_roles_and_permissions(user: User = Depends(get_current_user)):
+    """Return the authenticated user's assigned roles and effective permission codes."""
+    effective_codes = sorted(_granted_permission_codes(user))
+    is_wildcard = PermissionCode.ALL.value in effective_codes
+    return {
+        "user_id": str(user.id),
+        "email": user.email,
+        "primary_role": _resolve_primary_role(user),
+        "has_all_permissions": is_wildcard,
+        "roles": [
+            {
+                "id": r.id,
+                "role_name": r.role_name,
+                "role_label": r.role_label,
+                "is_system": r.is_system,
+                "permissions": [
+                    {
+                        "id": p.id,
+                        "permission_code": p.permission_code,
+                        "permission_name": p.permission_name,
+                        "category": p.category,
+                    }
+                    for p in r.permissions
+                ],
+            }
+            for r in user.roles
+        ],
+        "permissions": effective_codes,
+    }

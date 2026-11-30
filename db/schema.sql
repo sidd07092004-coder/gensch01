@@ -78,6 +78,7 @@ CREATE TABLE teachers (
     gender               VARCHAR(15),
     date_of_birth        DATE NOT NULL,
     joining_date         DATE NOT NULL,
+    leaving_date         DATE NULL,
     qualification        VARCHAR(150),
     base_salary          NUMERIC(12,2) NOT NULL,
     status               teacher_status NOT NULL DEFAULT 'ACTIVE',

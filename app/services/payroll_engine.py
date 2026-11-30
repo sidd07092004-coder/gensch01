@@ -26,22 +26,17 @@ from app.models.accounting import (
     SalaryTransactionTypeEnum,
     SalaryPayoutStatusEnum,
 )
-
-
 class PayrollEngineService:
     @staticmethod
     async def process_monthly_payroll(db: AsyncSession, year: int, month: int) -> dict:
         days_in_month = calendar.monthrange(year, month)[1]
         pay_period_end = date(year, month, days_in_month)
         month_start = date(year, month, 1)
-
         teacher_query = select(Teacher).where(Teacher.status == "ACTIVE")
         teacher_result = await db.execute(teacher_query)
         teachers = teacher_result.scalars().all()
-
         processed_count = 0
         total_net_volume = 0.0
-
         for teacher in teachers:
             existing_check = await db.execute(
                 select(SalaryHistory).where(
@@ -51,10 +46,7 @@ class PayrollEngineService:
             )
             if existing_check.scalar_one_or_none():
                 continue
-
             gross_salary = float(teacher.base_salary or 0.0)
-
-            # 1. Existing manual deductions in TeacherSalaryLedger for this month
             manual_deduction_query = select(
                 func.coalesce(func.sum(func.abs(TeacherSalaryLedger.amount)), 0.0)
             ).where(
@@ -64,7 +56,6 @@ class PayrollEngineService:
                 TeacherSalaryLedger.transaction_date <= pay_period_end,
             )
             manual_deductions = float((await db.execute(manual_deduction_query)).scalar() or 0.0)
-            # 2. Automatic attendance leave calculation (ABSENT = 1.0, HALF_DAY = 0.5)
             absent_count_query = select(func.count(TeacherAttendanceLog.id)).where(
                 TeacherAttendanceLog.teacher_id == str(teacher.id),
                 TeacherAttendanceLog.status == TeacherAttendanceStateEnum.ABSENT.value,
@@ -72,7 +63,6 @@ class PayrollEngineService:
                 TeacherAttendanceLog.attendance_date <= pay_period_end,
             )
             absent_days = int((await db.execute(absent_count_query)).scalar() or 0)
-
             half_day_count_query = select(func.count(TeacherAttendanceLog.id)).where(
                 TeacherAttendanceLog.teacher_id == str(teacher.id),
                 TeacherAttendanceLog.status == TeacherAttendanceStateEnum.HALF_DAY.value,
@@ -80,17 +70,13 @@ class PayrollEngineService:
                 TeacherAttendanceLog.attendance_date <= pay_period_end,
             )
             half_days = int((await db.execute(half_day_count_query)).scalar() or 0)
-
             effective_leave_days = absent_days + (0.5 * half_days)
-
-            # Use Super Admin configured rate if set; otherwise pro-rata daily rate
             per_day_rate = (
                 float(teacher.per_day_leave_deduction)
                 if teacher.per_day_leave_deduction is not None
                 else round(gross_salary / days_in_month, 2)
             )
             leave_deduction = round(effective_leave_days * per_day_rate, 2)
-
             if leave_deduction > 0:
                 db.add(
                     TeacherSalaryLedger(
@@ -104,10 +90,8 @@ class PayrollEngineService:
                         ),
                     )
                 )
-
             total_deductions = round(manual_deductions + leave_deduction, 2)
             net_salary = max(0.0, round(gross_salary - total_deductions, 2))
-
             salary_log = SalaryHistory(
                 teacher_id=str(teacher.id),
                 pay_period_end=pay_period_end,
@@ -117,9 +101,7 @@ class PayrollEngineService:
                 payout_status=SalaryPayoutStatusEnum.PROCESSED.value,
             )
             db.add(salary_log)
-
             teacher.unpaid_salary_balance = float(teacher.unpaid_salary_balance or 0.0) + net_salary
-
             ledger_entry = TeacherSalaryLedger(
                 teacher_id=str(teacher.id),
                 transaction_type=SalaryTransactionTypeEnum.CREDIT_BASE.value,
@@ -131,12 +113,9 @@ class PayrollEngineService:
                 ),
             )
             db.add(ledger_entry)
-
             processed_count += 1
             total_net_volume += net_salary
-
         await db.commit()
-
         return {
             "billing_cycle": f"{calendar.month_name[month]} {year}",
             "pay_period_end": pay_period_end.isoformat(),

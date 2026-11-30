@@ -9,6 +9,7 @@ from config.database import get_async_db
 from app.api.dependencies import require_teacher, get_current_user, user_is_super_admin
 from app.models.user import User, Teacher, Student
 from app.models.teacher_assign import TeacherClassAssignment, TeacherSubjectAssignment
+from app.schemas.holiday import HolidayResponse
 from app.models.attendance import (
     StudentAttendanceLog,
     AttendanceStateEnum,
@@ -42,7 +43,7 @@ from app.models.enrolment import StudentAcademicEnrollment
 from app.models.attendance import StudentAttendanceLog, AttendanceStateEnum
 from app.models.grade import ExamTerm, ExamSchedule, AcademicGrade, StudentPerformanceLog
 from app.models.diary import TeacherDiary
-from app.models.holiday import Holiday
+from app.models.holiday import Holiday, HolidayTargetEnum
 
 from app.schemas.attendance import DailyAttendanceSubmit, AttendanceLogResponse
 from app.schemas.grade import (
@@ -141,6 +142,7 @@ def _teacher_response(teacher: Teacher, user: User) -> TeacherResponse:
         gender=teacher.gender,
         date_of_birth=teacher.date_of_birth,
         joining_date=teacher.joining_date,
+        leaving_date=teacher.leaving_date,
         qualification=teacher.qualification,
         base_salary=float(teacher.base_salary),
         per_day_leave_deduction=(
@@ -304,6 +306,7 @@ async def get_student_detail(
 # Attendance
 # =============================================================================
 
+
 @router.post("/attendance", status_code=201)
 async def submit_daily_attendance(
     payload: DailyAttendanceSubmit,
@@ -321,17 +324,24 @@ async def submit_daily_attendance(
         detail="Access Denied. Section not assigned.",
     )
 
-    # Block attendance on holidays
+    cs = await db.get(ClassSection, payload.class_section_id)
+    if not cs:
+        raise HTTPException(status_code=404, detail="Class section not found")
+
+    # Block attendance only on holidays applicable to students in this session
     holiday_check = await db.execute(
         select(Holiday).where(
+            Holiday.academic_session_id == cs.academic_session_id,
             Holiday.start_date <= payload.attendance_date,
             Holiday.end_date >= payload.attendance_date,
+            Holiday.applicable_to.in_([HolidayTargetEnum.STUDENT.value, HolidayTargetEnum.ALL.value]),
         )
     )
-    if holiday_check.scalar_one_or_none():
+    holiday = holiday_check.scalars().first()
+    if holiday:
         raise HTTPException(
             status_code=400,
-            detail=f"Cannot submit attendance. {payload.attendance_date} is a holiday.",
+            detail=f"Cannot submit attendance. {payload.attendance_date} is a holiday ({holiday.title}).",
         )
 
     for record in payload.records:
@@ -362,7 +372,6 @@ async def submit_daily_attendance(
 
     await db.commit()
     return {"status": "success", "message": f"Attendance saved for {len(payload.records)} students"}
-
 
 @router.get("/classroom-attendance-history", response_model=List[AttendanceLogResponse])
 async def classroom_attendance_history(
@@ -758,6 +767,18 @@ async def performance_history(
 # Teacher's own attendance/leaves
 # =============================================================================
 
+@router.get("/holidays", response_model=List[HolidayResponse])
+async def list_teacher_holidays(
+    academic_session_id: Optional[int] = None,
+    db: AsyncSession = Depends(get_async_db),
+    user: User = Depends(require_teacher),
+):
+    query = select(Holiday).where(
+        Holiday.applicable_to.in_([HolidayTargetEnum.TEACHER.value, HolidayTargetEnum.ALL.value])
+    )
+    if academic_session_id is not None:
+        query = query.where(Holiday.academic_session_id == academic_session_id)
+    return (await db.execute(query.order_by(Holiday.start_date))).scalars().all()
 
 @router.get("/my-attendance", response_model=dict)
 async def get_my_attendance_history(
@@ -768,8 +789,11 @@ async def get_my_attendance_history(
 ):
     teacher = await _teacher_or_403(db, user)
     query = select(TeacherAttendanceLog).where(
-        TeacherAttendanceLog.teacher_id == str(teacher.id)
+        TeacherAttendanceLog.teacher_id == str(teacher.id),
+        TeacherAttendanceLog.attendance_date >= teacher.joining_date,
     )
+    if teacher.leaving_date:
+        query = query.where(TeacherAttendanceLog.attendance_date <= teacher.leaving_date)
     if start_date:
         query = query.where(TeacherAttendanceLog.attendance_date >= start_date)
     if end_date:

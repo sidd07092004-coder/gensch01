@@ -321,4 +321,21 @@ ALTER TABLE students
 ALTER TABLE system_notices
     ADD COLUMN IF NOT EXISTS deactivation_date DATE DEFAULT NULL;
     
+ALTER TABLE teachers
+    ADD COLUMN IF NOT EXISTS leaving_date DATE NULL;
+
+ALTER TABLE users
+    ADD COLUMN IF NOT EXISTS profile_photo_url TEXT NULL,
+    ADD COLUMN IF NOT EXISTS id_document_url TEXT NULL;
+
+ALTER TABLE teachers
+    ADD COLUMN IF NOT EXISTS profile_photo_url TEXT NULL,
+    ADD COLUMN IF NOT EXISTS id_document_url TEXT NULL,
+    ADD COLUMN IF NOT EXISTS qualification_document_url TEXT NULL;
+
+ALTER TABLE students
+    ADD COLUMN IF NOT EXISTS profile_photo_url TEXT NULL,
+    ADD COLUMN IF NOT EXISTS id_document_url TEXT NULL,
+    ADD COLUMN IF NOT EXISTS birth_certificate_url TEXT NULL;
+    
 \echo '=== Migration finished. Expect above: missing_indexes = 0 ==='
