@@ -3177,9 +3177,11 @@ async def get_teacher_assignments(teacher_id: UUID, db: AsyncSession = Depends(g
 
     subject_rows = (
         await db.execute(
-            select(TeacherSubjectAssignment, ClassSubject, Class, Subject)
+            select(TeacherSubjectAssignment, ClassSubject, ClassSection, Class, Section, Subject)
             .join(ClassSubject, ClassSubject.id == TeacherSubjectAssignment.class_subject_id)
-            .join(Class, Class.id == ClassSubject.class_id)
+            .join(ClassSection, ClassSection.id == ClassSubject.class_section_id)
+            .join(Class, Class.id == ClassSection.class_id)
+            .join(Section, Section.id == ClassSection.section_id)
             .join(Subject, Subject.id == ClassSubject.subject_id)
             .where(TeacherSubjectAssignment.teacher_id == tid)
         )
@@ -3208,13 +3210,16 @@ async def get_teacher_assignments(teacher_id: UUID, db: AsyncSession = Depends(g
             {
                 "assignment_id": tsa.id,
                 "class_subject_id": csub.id,
+                "class_section_id": cs.id,
                 "class_id": cls.id,
                 "class_name": cls.class_name,
+                "section_id": sec.id,
+                "section_name": sec.section_name,
                 "subject_id": subj.id,
                 "subject_name": subj.subject_name,
                 "subject_code": getattr(subj, "subject_code", None),
             }
-            for tsa, csub, cls, subj in subject_rows
+            for tsa, csub, cs, cls, sec, subj in subject_rows
         ],
     }
 
@@ -3240,7 +3245,7 @@ async def get_teachers_for_class_section(class_section_id: int, db: AsyncSession
             .join(Teacher, Teacher.id == TeacherSubjectAssignment.teacher_id)
             .join(ClassSubject, ClassSubject.id == TeacherSubjectAssignment.class_subject_id)
             .join(Subject, Subject.id == ClassSubject.subject_id)
-            .where(ClassSubject.class_id == cs.class_id)
+            .where(ClassSubject.class_section_id == class_section_id)
         )
     ).all()
 
@@ -3282,6 +3287,8 @@ async def get_teachers_for_class_subject(class_subject_id: int, db: AsyncSession
     if not csub:
         raise HTTPException(status_code=404, detail="Class subject not found")
 
+    cs = await db.get(ClassSection, csub.class_section_id)
+
     rows = (
         await db.execute(
             select(TeacherSubjectAssignment, Teacher)
@@ -3292,7 +3299,9 @@ async def get_teachers_for_class_subject(class_subject_id: int, db: AsyncSession
 
     return {
         "class_subject_id": class_subject_id,
-        "class_id": csub.class_id,
+        "class_section_id": csub.class_section_id,
+        "class_id": cs.class_id if cs else None,
+        "section_id": cs.section_id if cs else None,
         "subject_id": csub.subject_id,
         "teachers": [
             {
