@@ -6,12 +6,12 @@ their children's profile, attendance, report card, fee statement, timetable,
 transport allocation, and role-targeted notices.  All endpoints are read-only
 and strictly scoped to the parent's own children.
 """
+from datetime import date
 from typing import List, Optional
 from uuid import UUID
-
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, or_
 from sqlalchemy.orm import selectinload
 
 from config.database import get_async_db
@@ -199,6 +199,47 @@ async def child_attendance(
         "breakdown": counts,
     }
 
+@router.get("/child/{student_id}/attendance/history", response_model=dict)
+async def child_attendance_history(
+    student_id: UUID,
+    academic_session_id: Optional[int] = None,
+    start_date: Optional[date] = None,
+    end_date: Optional[date] = None,
+    db: AsyncSession = Depends(get_async_db),
+    user: User = Depends(require_parent),
+):
+    student_id = str(student_id)
+    s = await _own_student(db, user, student_id)
+    enroll = await _latest_enrollment(db, s, academic_session_id=academic_session_id)
+    if not enroll:
+        return {"enrollment_id": None, "total_records": 0, "records": []}
+
+    query = select(StudentAttendanceLog).where(
+        StudentAttendanceLog.enrollment_id == enroll.id
+    )
+    if start_date is not None:
+        query = query.where(StudentAttendanceLog.attendance_date >= start_date)
+    if end_date is not None:
+        query = query.where(StudentAttendanceLog.attendance_date <= end_date)
+
+    logs = (
+        await db.execute(query.order_by(StudentAttendanceLog.attendance_date.desc()))
+    ).scalars().all()
+
+    return {
+        "enrollment_id": enroll.id,
+        "student_id": str(s.id),
+        "total_records": len(logs),
+        "records": [
+            {
+                "id": log.id,
+                "attendance_date": log.attendance_date,
+                "status": log.status,
+                "remarks": log.remarks,
+            }
+            for log in logs
+        ],
+    }
 
 @router.get("/child/{student_id}/report-card", response_model=dict)
 async def child_report_card(
@@ -387,7 +428,7 @@ async def child_notices(
         await db.execute(
             select(SystemNotice)
             .where(
-                SystemNotice.target_role.in_([NoticeTargetEnum.PARENT.value, NoticeTargetEnum.ALL.value]),
+                SystemNotice.target_role.in_([NoticeTargetEnum.PARENT.value, NoticeTargetEnum.STUDENT.value, NoticeTargetEnum.ALL.value]),
                 or_(
                     SystemNotice.deactivation_date.is_(None),
                     SystemNotice.deactivation_date >= today,

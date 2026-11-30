@@ -750,6 +750,10 @@ async def update_timetable_slot(slot_id: int, payload: TimetableSlotCreate, db: 
     if not slot:
         raise HTTPException(404, "Slot not found")
     data = payload.model_dump(exclude_unset=True)
+    if data.get("start_time"):
+        data["start_time"] = _parse_time(data["start_time"])
+    if data.get("end_time"):
+        data["end_time"] = _parse_time(data["end_time"])
     target_cs = data.get("class_section_id", slot.class_section_id)
     target_day = data.get("day_of_week", slot.day_of_week)
     target_period = data.get("period_number", slot.period_number)

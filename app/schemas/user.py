@@ -17,6 +17,8 @@ class UserOut(BaseModel):
     id: str
     email: str
     phone_number: Optional[str] = None
+    profile_photo_url: Optional[str] = None
+    id_document_url: Optional[str] = None
     is_active: bool
     roles: List[RoleOut] = []
 
@@ -40,6 +42,8 @@ class AdminResponse(BaseModel):
     designation: Optional[str] = None
     email: Optional[str] = None
     phone_number: Optional[str] = None
+    profile_photo_url: Optional[str] = None
+    id_document_url: Optional[str] = None
     is_active: bool
 
     class Config:
@@ -65,6 +69,7 @@ class TeacherCreate(BaseModel):
     gender: Optional[GenderEnum] = None
     date_of_birth: date
     joining_date: date
+    leaving_date: Optional[date] = None
     qualification: Optional[str] = None
     base_salary: float = Field(0.0, ge=0)
     per_day_leave_deduction: Optional[float] = Field(None, ge=0)
@@ -79,6 +84,7 @@ class TeacherUpdate(BaseModel):
     gender: Optional[GenderEnum] = None
     date_of_birth: Optional[date] = None
     joining_date: Optional[date] = None
+    leaving_date: Optional[date] = None
     qualification: Optional[str] = None
     base_salary: Optional[float] = Field(None, ge=0)
     per_day_leave_deduction: Optional[float] = Field(None, ge=0)
@@ -93,6 +99,7 @@ class TeacherResponse(BaseModel):
     gender: Optional[str] = None
     date_of_birth: date
     joining_date: date
+    leaving_date: Optional[date] = None
     qualification: Optional[str] = None
     base_salary: float
     per_day_leave_deduction: Optional[float] = None
@@ -100,6 +107,8 @@ class TeacherResponse(BaseModel):
     unpaid_salary_balance: float
     email: Optional[str] = None
     phone_number: Optional[str] = None
+    profile_photo_url: Optional[str] = None
+    id_document_url: Optional[str] = None
     is_active: bool
 
     class Config:
@@ -152,6 +161,9 @@ class StudentResponse(BaseModel):
     address: str
     admission_date: date
     outstanding_balance: float = 0.0
+    profile_photo_url: Optional[str] = None
+    id_document_url: Optional[str] = None
+    birth_certificate_url: Optional[str] = None
     has_login: bool = False
 
     class Config:

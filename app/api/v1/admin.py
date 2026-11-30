@@ -55,7 +55,7 @@ from app.models.academic import (
 from app.models.enrolment import StudentApplication, StudentAcademicEnrollment, ApplicationStatusEnum
 from app.models.attendance import StudentAttendanceLog, AttendanceStateEnum, TeacherAttendanceLog
 from app.models.grade import ExamTerm, ExamSchedule, AcademicGrade
-from app.models.holiday import Holiday
+from app.models.holiday import Holiday, HolidayTargetEnum
 from app.models.notification import SystemNotice, NoticeTargetEnum
 from app.models.gallery import GalleryAlbum, GalleryAsset, MediaTypeEnum
 from app.models.accounting import (
@@ -926,7 +926,11 @@ def _teacher_response(teacher: Teacher, user: User) -> TeacherResponse:
         gender=teacher.gender,
         date_of_birth=teacher.date_of_birth,
         joining_date=teacher.joining_date,
+        leaving_date=teacher.leaving_date,
         qualification=teacher.qualification,
+        profile_photo_url= teacher.profile_photo_url,
+        id_document_url= teacher.id_document_url,
+        qualification_document_url= teacher.qualification_document_url,
         base_salary=float(teacher.base_salary),
         per_day_leave_deduction=(
                     float(teacher.per_day_leave_deduction) 
@@ -939,7 +943,6 @@ def _teacher_response(teacher: Teacher, user: User) -> TeacherResponse:
         phone_number=user.phone_number,
         is_active=user.is_active,
     )
-
 
 async def _get_student_outstanding_balance(db: AsyncSession, student_id: str) -> float:
     monthly_q = (
@@ -1004,10 +1007,13 @@ def _build_student_response(student: Student, outstanding_balance: float = 0.0) 
         mother_name=student.mother_name,
         guardian_phone=student.guardian_phone,
         secondary_phone=resolved_secondary,
-        email=resolved_email,
+        email= resolved_email,
         address=student.address,
         admission_date=student.admission_date,
         outstanding_balance=outstanding_balance,
+        profile_photo_url= student.profile_photo_url,
+        id_document_url= student.id_document_url,
+        birth_certificate_url= student.birth_certificate_url,
         has_login=bool(student.user_id),
     )
 
@@ -1313,12 +1319,19 @@ async def deactivate_student(student_id: UUID, db: AsyncSession = Depends(get_as
     return _build_student_response(student, outstanding_balance=balance)
 
 @router.get("/teachers", response_model=List[TeacherResponse], dependencies=[Depends(require_permission("teacher:read"))])
-async def list_teachers(db: AsyncSession = Depends(get_async_db)):
-    result = await db.execute(
-        select(Teacher).options(selectinload(Teacher.user)).order_by(Teacher.first_name)
-    )
+async def list_teachers(
+    status: Optional[str] = None,
+    db: AsyncSession = Depends(get_async_db),
+):
+    query = select(Teacher).options(selectinload(Teacher.user))
+    if status:
+        norm = status.strip().upper()
+        if norm == "INACTIVE":
+            query = query.where(Teacher.status != TeacherStatusEnum.ACTIVE)
+        else:
+            query = query.where(Teacher.status == TeacherStatusEnum(norm))
+    result = await db.execute(query.order_by(Teacher.first_name))
     return [_teacher_response(t, t.user) for t in result.scalars().all()]
-
 
 @router.get("/teachers/{teacher_id}", response_model=TeacherResponse, dependencies=[Depends(require_permission("teacher:read"))])
 async def get_teacher(teacher_id: UUID, db: AsyncSession = Depends(get_async_db)):
@@ -1352,6 +1365,14 @@ async def update_teacher(
             status_code=403,
             detail="Only a Super Admin can set or modify per-day leave deduction rates.",
         )
+    if "status" in data and data["status"] is not None:
+        new_status = data["status"].value if hasattr(data["status"], "value") else str(data["status"])
+        data["status"] = new_status
+        if new_status == TeacherStatusEnum.LEFT.value and not teacher.leaving_date and "leaving_date" not in data:
+            data["leaving_date"] = date.today()
+        elif new_status == TeacherStatusEnum.ACTIVE.value and "leaving_date" not in data:
+            data["leaving_date"] = None
+
     phone_number = data.pop("phone_number", None)
     password = data.pop("password", None)
     email = data.pop("email", None)
@@ -1416,6 +1437,8 @@ async def deactivate_teacher(teacher_id: UUID, db: AsyncSession = Depends(get_as
     if not teacher:
         raise HTTPException(status_code=404, detail="Teacher not found")
     teacher.status = TeacherStatusEnum.LEFT
+    if not teacher.leaving_date:
+        teacher.leaving_date = date.today()
     if teacher.user:
         teacher.user.is_active = False
     await db.commit()
@@ -1870,6 +1893,7 @@ async def create_holiday(payload: HolidayCreate, db: AsyncSession = Depends(get_
         title=payload.title,
         start_date=payload.start_date,
         end_date=end_date,
+        applicable_to=payload.applicable_to.value,
     )
     db.add(holiday)
     await db.commit()
@@ -1880,13 +1904,19 @@ async def create_holiday(payload: HolidayCreate, db: AsyncSession = Depends(get_
 @router.get("/holidays", response_model=List[HolidayResponse], dependencies=[Depends(require_permission("holiday:read"))])
 async def list_holidays(
     academic_session_id: Optional[int] = None,
+    applicable_to: Optional[str] = None,
     db: AsyncSession = Depends(get_async_db),
 ):
     query = select(Holiday)
     if academic_session_id:
         query = query.where(Holiday.academic_session_id == academic_session_id)
+    if applicable_to:
+        target = applicable_to.strip().upper()
+        if target in (HolidayTargetEnum.STUDENT.value, HolidayTargetEnum.TEACHER.value):
+            query = query.where(Holiday.applicable_to.in_([target, HolidayTargetEnum.ALL.value]))
+        else:
+            query = query.where(Holiday.applicable_to == target)
     return (await db.execute(query.order_by(Holiday.start_date))).scalars().all()
-
 
 @router.put("/holidays/{holiday_id}", response_model=HolidayResponse, dependencies=[Depends(require_permission("holiday:write"))])
 async def update_holiday(holiday_id: int, payload: HolidayUpdate, db: AsyncSession = Depends(get_async_db)):
@@ -1894,6 +1924,8 @@ async def update_holiday(holiday_id: int, payload: HolidayUpdate, db: AsyncSessi
     if not holiday:
         raise HTTPException(status_code=404, detail="Holiday not found")
     for k, v in payload.model_dump(exclude_unset=True).items():
+        if k == "applicable_to" and v is not None:
+            v = v.value if hasattr(v, "value") else str(v)
         setattr(holiday, k, v)
     if holiday.end_date < holiday.start_date:
         raise HTTPException(status_code=400, detail="end_date cannot be before start_date")
@@ -1932,6 +1964,7 @@ async def publish_notice(payload: NoticeCreate, db: AsyncSession = Depends(get_a
         title=payload.title,
         content=payload.content,
         target_role=payload.target_role.value if payload.target_role else NoticeTargetEnum.ALL.value,
+        deactivation_date=payload.deactivation_date,
     )
     db.add(notice)
     await db.commit()
@@ -2056,9 +2089,37 @@ async def create_or_upsert_teacher_attendance(
     payload: TeacherAttendanceCreate,
     db: AsyncSession = Depends(get_async_db),
 ):
+    teacher_holiday = (
+        await db.execute(
+            select(Holiday).where(
+                Holiday.start_date <= payload.attendance_date,
+                Holiday.end_date >= payload.attendance_date,
+                Holiday.applicable_to.in_([HolidayTargetEnum.TEACHER.value, HolidayTargetEnum.ALL.value]),
+            )
+        )
+    ).scalars().first()
+    if teacher_holiday:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Cannot submit teacher attendance. {payload.attendance_date} is a holiday ({teacher_holiday.title}).",
+        )
+
     teacher = await db.get(Teacher, payload.teacher_id)
     if not teacher:
         raise HTTPException(status_code=404, detail="Teacher not found")
+
+    if teacher.status == TeacherStatusEnum.LEFT:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Teacher {teacher.first_name} {teacher.last_name} has status LEFT and cannot have attendance marked.",
+        )
+    if payload.attendance_date < teacher.joining_date or (
+        teacher.leaving_date and payload.attendance_date > teacher.leaving_date
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="Attendance date must be within the teacher's appointment period (joining_date to leaving_date).",
+        )
 
     existing = await db.execute(
         select(TeacherAttendanceLog).where(
@@ -2083,16 +2144,43 @@ async def create_or_upsert_teacher_attendance(
     await db.refresh(log)
     return log
 
-
 @router.post("/teacher-attendance/bulk", status_code=201, dependencies=[Depends(require_permission("teacher:write"))])
 async def bulk_submit_teacher_attendance(
     payload: DailyTeacherAttendanceBulkSubmit,
     db: AsyncSession = Depends(get_async_db),
 ):
+    teacher_holiday = (
+        await db.execute(
+            select(Holiday).where(
+                Holiday.start_date <= payload.attendance_date,
+                Holiday.end_date >= payload.attendance_date,
+                Holiday.applicable_to.in_([HolidayTargetEnum.TEACHER.value, HolidayTargetEnum.ALL.value]),
+            )
+        )
+    ).scalars().first()
+    if teacher_holiday:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Cannot submit teacher attendance. {payload.attendance_date} is a holiday ({teacher_holiday.title}).",
+        )
+
     for rec in payload.records:
         teacher = await db.get(Teacher, rec.teacher_id)
         if not teacher:
             raise HTTPException(status_code=404, detail=f"Teacher {rec.teacher_id} not found")
+
+        if teacher.status == TeacherStatusEnum.LEFT:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Teacher {teacher.first_name} {teacher.last_name} has status LEFT and cannot have attendance marked.",
+            )
+        if payload.attendance_date < teacher.joining_date or (
+            teacher.leaving_date and payload.attendance_date > teacher.leaving_date
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Attendance date for {teacher.first_name} {teacher.last_name} must be within their appointment period (joining_date to leaving_date).",
+            )
 
         existing = await db.execute(
             select(TeacherAttendanceLog).where(
@@ -2116,17 +2204,33 @@ async def bulk_submit_teacher_attendance(
     await db.commit()
     return {"status": "success", "count": len(payload.records)}
 
-
 @router.get("/teacher-attendance", response_model=List[TeacherAttendanceResponse], dependencies=[Depends(require_permission("teacher:read"))])
 async def list_teacher_attendance(
     teacher_id: Optional[UUID] = None,
+    status: Optional[str] = None,
     start_date: Optional[date] = None,
     end_date: Optional[date] = None,
     db: AsyncSession = Depends(get_async_db),
 ):
-    query = select(TeacherAttendanceLog)
+    query = (
+        select(TeacherAttendanceLog)
+        .join(Teacher, Teacher.id == TeacherAttendanceLog.teacher_id)
+        .where(
+            TeacherAttendanceLog.attendance_date >= Teacher.joining_date,
+            or_(
+                Teacher.leaving_date.is_(None),
+                TeacherAttendanceLog.attendance_date <= Teacher.leaving_date,
+            ),
+        )
+    )
     if teacher_id:
         query = query.where(TeacherAttendanceLog.teacher_id == str(teacher_id))
+    if status:
+        norm = status.strip().upper()
+        if norm == "INACTIVE":
+            query = query.where(Teacher.status != TeacherStatusEnum.ACTIVE)
+        else:
+            query = query.where(Teacher.status == TeacherStatusEnum(norm))
     if start_date:
         query = query.where(TeacherAttendanceLog.attendance_date >= start_date)
     if end_date:
@@ -2170,6 +2274,62 @@ async def delete_teacher_attendance(
     await db.delete(log)
     await db.commit()
     return None
+
+@router.get("/student-attendance", dependencies=[Depends(require_permission("student:read"))])
+async def list_student_attendance_history(
+    student_id: Optional[UUID] = None,
+    enrollment_id: Optional[int] = None,
+    class_section_id: Optional[int] = None,
+    academic_session_id: Optional[int] = None,
+    status: Optional[str] = None,
+    start_date: Optional[date] = None,
+    end_date: Optional[date] = None,
+    db: AsyncSession = Depends(get_async_db),
+):
+    query = (
+        select(StudentAttendanceLog, StudentAcademicEnrollment, Student, ClassSection, Class, Section)
+        .join(StudentAcademicEnrollment, StudentAcademicEnrollment.id == StudentAttendanceLog.enrollment_id)
+        .join(Student, Student.id == StudentAcademicEnrollment.student_id)
+        .join(ClassSection, ClassSection.id == StudentAcademicEnrollment.class_section_id)
+        .join(Class, Class.id == ClassSection.class_id)
+        .join(Section, Section.id == ClassSection.section_id)
+    )
+    if student_id:
+        query = query.where(StudentAcademicEnrollment.student_id == str(student_id))
+    if enrollment_id is not None:
+        query = query.where(StudentAttendanceLog.enrollment_id == enrollment_id)
+    if class_section_id is not None:
+        query = query.where(StudentAcademicEnrollment.class_section_id == class_section_id)
+    if academic_session_id is not None:
+        query = query.where(ClassSection.academic_session_id == academic_session_id)
+    if status:
+        query = query.where(StudentAttendanceLog.status == status.strip().upper())
+    if start_date:
+        query = query.where(StudentAttendanceLog.attendance_date >= start_date)
+    if end_date:
+        query = query.where(StudentAttendanceLog.attendance_date <= end_date)
+
+    rows = (
+        await db.execute(query.order_by(StudentAttendanceLog.attendance_date.desc(), Student.first_name))
+    ).all()
+
+    return [
+        {
+            "id": log.id,
+            "enrollment_id": enroll.id,
+            "student_id": str(stu.id),
+            "admission_number": stu.admission_number,
+            "student_name": f"{stu.first_name} {stu.last_name or ''}".strip(),
+            "roll_number": enroll.roll_number,
+            "class_section_id": cs.id,
+            "class_name": cls.class_name,
+            "section_name": sec.section_name,
+            "attendance_date": log.attendance_date,
+            "status": log.status,
+            "remarks": log.remarks,
+        }
+        for log, enroll, stu, cs, cls, sec in rows
+    ]
 
 # =============================================================================
 # Fee dashboard & collection
@@ -2572,6 +2732,8 @@ async def payroll_summary(db: AsyncSession = Depends(get_async_db)):
 
 @router.post("/payroll/payout", response_model=SalaryLedgerEntryResponse, status_code=201, dependencies=[Depends(require_permission("payroll:write"))])
 async def record_payout(payload: SalaryPayoutRequest, db: AsyncSession = Depends(get_async_db)):
+    if teacher.status == TeacherStatusEnum.LEFT:
+        raise HTTPException(status_code=400, detail="Cannot process active payroll operations for a teacher with status LEFT")
     teacher = await db.get(Teacher, payload.teacher_id)
     if not teacher:
         raise HTTPException(status_code=404, detail="Teacher not found")
@@ -2618,17 +2780,33 @@ async def record_salary_adjustment(payload: SalaryAdjustmentRequest, db: AsyncSe
 
 @router.get("/payroll/history/{teacher_id}", response_model=List[SalaryHistoryResponse], dependencies=[Depends(require_permission("payroll:read"))])
 async def payroll_history(teacher_id: UUID, db: AsyncSession = Depends(get_async_db)):
-    teacher_id = str(teacher_id)
-    query = select(SalaryHistory).where(SalaryHistory.teacher_id == teacher_id).order_by(SalaryHistory.pay_period_end.desc())
-    return (await db.execute(query)).scalars().all()
+    tid = str(teacher_id)
+    teacher = await db.get(Teacher, tid)
+    if not teacher:
+        raise HTTPException(status_code=404, detail="Teacher not found")
+    join_floor = teacher.joining_date.replace(day=1)
+    query = select(SalaryHistory).where(
+        SalaryHistory.teacher_id == tid,
+        SalaryHistory.pay_period_end >= join_floor,
+    )
+    if teacher.leaving_date:
+        query = query.where(SalaryHistory.pay_period_end <= teacher.leaving_date)
+    return (await db.execute(query.order_by(SalaryHistory.pay_period_end.desc()))).scalars().all()
 
 
 @router.get("/payroll/ledger/{teacher_id}", response_model=List[SalaryLedgerEntryResponse], dependencies=[Depends(require_permission("payroll:read"))])
 async def salary_ledger(teacher_id: UUID, db: AsyncSession = Depends(get_async_db)):
-    teacher_id = str(teacher_id)
-    query = select(TeacherSalaryLedger).where(TeacherSalaryLedger.teacher_id == teacher_id).order_by(TeacherSalaryLedger.transaction_date.desc())
-    return (await db.execute(query)).scalars().all()
-
+    tid = str(teacher_id)
+    teacher = await db.get(Teacher, tid)
+    if not teacher:
+        raise HTTPException(status_code=404, detail="Teacher not found")
+    query = select(TeacherSalaryLedger).where(
+        TeacherSalaryLedger.teacher_id == tid,
+        TeacherSalaryLedger.transaction_date >= teacher.joining_date,
+    )
+    if teacher.leaving_date:
+        query = query.where(TeacherSalaryLedger.transaction_date <= teacher.leaving_date)
+    return (await db.execute(query.order_by(TeacherSalaryLedger.transaction_date.desc()))).scalars().all()
 
 @router.put("/payroll/ledger/{entry_id}", response_model=SalaryLedgerEntryResponse, dependencies=[Depends(require_permission("payroll:write"))])
 async def update_salary_ledger_entry(entry_id: int, payload: SalaryLedgerUpdate, db: AsyncSession = Depends(get_async_db)):
@@ -2887,6 +3065,11 @@ async def assign_class_to_teacher(
     class_section_id: int = Form(...),
     db: AsyncSession = Depends(get_async_db),
 ):
+    teacher = await db.get(Teacher, teacher_id)
+    if not teacher:
+        raise HTTPException(status_code=404, detail="Teacher not found")
+    if teacher.status == TeacherStatusEnum.LEFT:
+        raise HTTPException(status_code=400, detail="Cannot assign classes or subjects to a teacher with status LEFT")
     teacher_id = str(teacher_id)
     if not await db.get(Teacher, teacher_id):
         raise HTTPException(status_code=404, detail="Teacher not found")
@@ -2914,6 +3097,11 @@ async def assign_subject_to_teacher(
     class_subject_id: int = Form(...),
     db: AsyncSession = Depends(get_async_db),
 ):
+    teacher = await db.get(Teacher, teacher_id)
+    if not teacher:
+        raise HTTPException(status_code=404, detail="Teacher not found")
+    if teacher.status == TeacherStatusEnum.LEFT:
+        raise HTTPException(status_code=400, detail="Cannot assign classes or subjects to a teacher with status LEFT")
     teacher_id = str(teacher_id)
     if not await db.get(Teacher, teacher_id):
         raise HTTPException(status_code=404, detail="Teacher not found")
@@ -2968,6 +3156,155 @@ async def remove_subject_assignment(teacher_id: UUID, class_subject_id: int, db:
     await db.commit()
     return {"status": "success", "message": "Teacher unassigned from subject"}
 
+@router.get("/teachers/{teacher_id}/assignments", dependencies=[Depends(require_permission("teacher:read"))])
+async def get_teacher_assignments(teacher_id: UUID, db: AsyncSession = Depends(get_async_db)):
+    """Get all class-sections and subjects assigned to a specific teacher."""
+    tid = str(teacher_id)
+    teacher = await db.get(Teacher, tid)
+    if not teacher:
+        raise HTTPException(status_code=404, detail="Teacher not found")
+
+    class_rows = (
+        await db.execute(
+            select(TeacherClassAssignment, ClassSection, Class, Section, AcademicSession)
+            .join(ClassSection, ClassSection.id == TeacherClassAssignment.class_section_id)
+            .join(Class, Class.id == ClassSection.class_id)
+            .join(Section, Section.id == ClassSection.section_id)
+            .join(AcademicSession, AcademicSession.id == ClassSection.academic_session_id)
+            .where(TeacherClassAssignment.teacher_id == tid)
+        )
+    ).all()
+
+    subject_rows = (
+        await db.execute(
+            select(TeacherSubjectAssignment, ClassSubject, Class, Subject)
+            .join(ClassSubject, ClassSubject.id == TeacherSubjectAssignment.class_subject_id)
+            .join(Class, Class.id == ClassSubject.class_id)
+            .join(Subject, Subject.id == ClassSubject.subject_id)
+            .where(TeacherSubjectAssignment.teacher_id == tid)
+        )
+    ).all()
+
+    return {
+        "teacher_id": tid,
+        "teacher_name": f"{teacher.first_name} {teacher.last_name}".strip(),
+        "employee_code": teacher.employee_code,
+        "status": teacher.status.value if hasattr(teacher.status, "value") else teacher.status,
+        "class_sections": [
+            {
+                "assignment_id": tca.id,
+                "class_section_id": cs.id,
+                "class_id": cls.id,
+                "class_name": cls.class_name,
+                "section_id": sec.id,
+                "section_name": sec.section_name,
+                "academic_session_id": sess.id,
+                "session_name": sess.session_name,
+                "is_primary_class_teacher": tca.is_primary_class_teacher,
+            }
+            for tca, cs, cls, sec, sess in class_rows
+        ],
+        "subjects": [
+            {
+                "assignment_id": tsa.id,
+                "class_subject_id": csub.id,
+                "class_id": cls.id,
+                "class_name": cls.class_name,
+                "subject_id": subj.id,
+                "subject_name": subj.subject_name,
+                "subject_code": getattr(subj, "subject_code", None),
+            }
+            for tsa, csub, cls, subj in subject_rows
+        ],
+    }
+
+
+@router.get("/class-sections/{class_section_id}/teachers", dependencies=[Depends(require_permission("teacher:read"))])
+async def get_teachers_for_class_section(class_section_id: int, db: AsyncSession = Depends(get_async_db)):
+    """Get the primary class teacher and subject teachers assigned to a class-section."""
+    cs = await db.get(ClassSection, class_section_id)
+    if not cs:
+        raise HTTPException(status_code=404, detail="Class section not found")
+
+    primary_rows = (
+        await db.execute(
+            select(TeacherClassAssignment, Teacher)
+            .join(Teacher, Teacher.id == TeacherClassAssignment.teacher_id)
+            .where(TeacherClassAssignment.class_section_id == class_section_id)
+        )
+    ).all()
+
+    subject_rows = (
+        await db.execute(
+            select(TeacherSubjectAssignment, Teacher, ClassSubject, Subject)
+            .join(Teacher, Teacher.id == TeacherSubjectAssignment.teacher_id)
+            .join(ClassSubject, ClassSubject.id == TeacherSubjectAssignment.class_subject_id)
+            .join(Subject, Subject.id == ClassSubject.subject_id)
+            .where(ClassSubject.class_id == cs.class_id)
+        )
+    ).all()
+
+    return {
+        "class_section_id": class_section_id,
+        "class_id": cs.class_id,
+        "section_id": cs.section_id,
+        "primary_teachers": [
+            {
+                "assignment_id": tca.id,
+                "teacher_id": str(t.id),
+                "employee_code": t.employee_code,
+                "teacher_name": f"{t.first_name} {t.last_name}".strip(),
+                "status": t.status.value if hasattr(t.status, "value") else t.status,
+                "is_primary_class_teacher": tca.is_primary_class_teacher,
+            }
+            for tca, t in primary_rows
+        ],
+        "subject_teachers": [
+            {
+                "assignment_id": tsa.id,
+                "class_subject_id": csub.id,
+                "subject_id": subj.id,
+                "subject_name": subj.subject_name,
+                "teacher_id": str(t.id),
+                "employee_code": t.employee_code,
+                "teacher_name": f"{t.first_name} {t.last_name}".strip(),
+                "status": t.status.value if hasattr(t.status, "value") else t.status,
+            }
+            for tsa, t, csub, subj in subject_rows
+        ],
+    }
+
+
+@router.get("/class-subjects/{class_subject_id}/teachers", dependencies=[Depends(require_permission("teacher:read"))])
+async def get_teachers_for_class_subject(class_subject_id: int, db: AsyncSession = Depends(get_async_db)):
+    """Get all teachers assigned to a specific class-subject."""
+    csub = await db.get(ClassSubject, class_subject_id)
+    if not csub:
+        raise HTTPException(status_code=404, detail="Class subject not found")
+
+    rows = (
+        await db.execute(
+            select(TeacherSubjectAssignment, Teacher)
+            .join(Teacher, Teacher.id == TeacherSubjectAssignment.teacher_id)
+            .where(TeacherSubjectAssignment.class_subject_id == class_subject_id)
+        )
+    ).all()
+
+    return {
+        "class_subject_id": class_subject_id,
+        "class_id": csub.class_id,
+        "subject_id": csub.subject_id,
+        "teachers": [
+            {
+                "assignment_id": tsa.id,
+                "teacher_id": str(t.id),
+                "employee_code": t.employee_code,
+                "teacher_name": f"{t.first_name} {t.last_name}".strip(),
+                "status": t.status.value if hasattr(t.status, "value") else t.status,
+            }
+            for tsa, t in rows
+        ],
+    }
 
 # =============================================================================
 # Gallery

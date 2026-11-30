@@ -122,6 +122,8 @@ class User(Base):
     email: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     phone_number: Mapped[Optional[str]] = mapped_column(String(20), unique=True, index=True, nullable=True)
+    profile_photo_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    id_document_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         TIMESTAMP(timezone=True), server_default=func.current_timestamp(), nullable=False
@@ -233,9 +235,13 @@ class Teacher(Base):
     )
     date_of_birth: Mapped[date] = mapped_column(Date, nullable=False)
     joining_date: Mapped[date] = mapped_column(Date, nullable=False)
+    leaving_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     qualification: Mapped[Optional[str]] = mapped_column(String(150), nullable=True)
     base_salary: Mapped[float] = mapped_column(Numeric(12, 2), nullable=False)
     per_day_leave_deduction: Mapped[Optional[float]] = mapped_column(Numeric(10, 2), nullable=True)
+    profile_photo_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    id_document_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    qualification_document_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     status: Mapped[TeacherStatusEnum] = mapped_column(
         Enum(TeacherStatusEnum, name="teacher_status"),
         default=TeacherStatusEnum.ACTIVE,
@@ -270,6 +276,9 @@ class Student(Base):
     email: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     address: Mapped[str] = mapped_column(Text, nullable=False)
     admission_date: Mapped[date] = mapped_column(Date, nullable=False)
+    profile_photo_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    id_document_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    birth_certificate_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     user_id: Mapped[Optional[str]] = mapped_column(
         UUID(as_uuid=False), ForeignKey("users.id", ondelete="SET NULL"), unique=True,
         nullable=True,
