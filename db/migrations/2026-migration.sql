@@ -339,3 +339,6 @@ ALTER TABLE students
     ADD COLUMN IF NOT EXISTS birth_certificate_url TEXT NULL;
     
 \echo '=== Migration finished. Expect above: missing_indexes = 0 ==='
+-- Holiday audience targeting (ALL, STUDENT, TEACHER)
+ALTER TABLE holidays
+    ADD COLUMN IF NOT EXISTS applicable_to VARCHAR(20) NOT NULL DEFAULT 'ALL';
