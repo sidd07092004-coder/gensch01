@@ -16,7 +16,7 @@ from fastapi import (
     Query,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, update, delete, func, case
+from sqlalchemy import select, update, delete, func, case, or_
 from sqlalchemy.orm import selectinload
 from sqlalchemy.exc import IntegrityError
 

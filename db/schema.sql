@@ -26,6 +26,8 @@ CREATE TABLE users (
     email         VARCHAR(255) NOT NULL UNIQUE,
     password_hash VARCHAR(255) NOT NULL,
     phone_number  VARCHAR(20)  UNIQUE,
+    profile_photo_url  TEXT NULL,
+    id_document_url    TEXT NULL,
     is_active     BOOLEAN      NOT NULL DEFAULT TRUE,
     created_at    TIMESTAMPTZ  NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at    TIMESTAMPTZ  NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -79,6 +81,9 @@ CREATE TABLE teachers (
     date_of_birth        DATE NOT NULL,
     joining_date         DATE NOT NULL,
     leaving_date         DATE NULL,
+    profile_photo_url          TEXT NULL,
+    id_document_url            TEXT NULL,
+    qualification_document_url TEXT NULL,
     qualification        VARCHAR(150),
     base_salary          NUMERIC(12,2) NOT NULL,
     status               teacher_status NOT NULL DEFAULT 'ACTIVE',
@@ -96,6 +101,9 @@ CREATE TABLE students (
     father_name      VARCHAR(100) NOT NULL,
     mother_name      VARCHAR(100) NOT NULL,
     guardian_phone   VARCHAR(20) NOT NULL,
+    profile_photo_url     TEXT NULL,
+    id_document_url       TEXT NULL,
+    birth_certificate_url TEXT NULL,
     address          TEXT NOT NULL,
     admission_date   DATE NOT NULL,
     user_id          UUID UNIQUE REFERENCES users (id) ON DELETE SET NULL
@@ -407,6 +415,7 @@ CREATE TABLE holidays (
     start_date          DATE NOT NULL,
     end_date            DATE NOT NULL,
     CONSTRAINT ck_holidays_end_ge_start CHECK (end_date >= start_date),
+    applicable_to VARCHAR(20) NOT NULL DEFAULT 'ALL',
     CONSTRAINT uq_holiday_session_title_date UNIQUE (academic_session_id, title, start_date)
 );
 
