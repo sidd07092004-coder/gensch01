@@ -109,6 +109,7 @@ class TeacherResponse(BaseModel):
     phone_number: Optional[str] = None
     profile_photo_url: Optional[str] = None
     id_document_url: Optional[str] = None
+    qualification_document_url: Optional[str] = None
     is_active: bool
 
     class Config:

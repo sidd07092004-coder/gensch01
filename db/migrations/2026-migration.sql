@@ -342,3 +342,18 @@ ALTER TABLE students
 -- Holiday audience targeting (ALL, STUDENT, TEACHER)
 ALTER TABLE holidays
     ADD COLUMN IF NOT EXISTS applicable_to VARCHAR(20) NOT NULL DEFAULT 'ALL';
+
+-- User & document RBAC permissions (ADMIN, SUPER_ADMIN, and custom roles only)
+INSERT INTO permissions (permission_code, permission_name, category)
+VALUES
+    ('user:read', 'View user accounts and user documents', 'USERS'),
+    ('user:write', 'Create, update, and delete user accounts and user documents', 'USERS')
+ON CONFLICT (permission_code) DO NOTHING;
+
+INSERT INTO role_permissions (role_id, permission_id)
+SELECT r.id, p.id
+FROM roles r
+CROSS JOIN permissions p
+WHERE r.role_name IN ('ADMIN', 'SUPER_ADMIN')
+  AND p.permission_code IN ('user:read', 'user:write')
+ON CONFLICT DO NOTHING;

@@ -50,7 +50,9 @@ class PermissionCode(str, enum.Enum):
     The system ADMIN/SUPER_ADMIN roles are implicitly granted every
     permission; custom staff roles are granted only the subset they need.
     """
-
+    
+    USER_READ = "user:read"
+    USER_WRITE = "user:write"
     # ---- Academic structure ----
     ACADEMIC_READ = "academic:read"
     ACADEMIC_WRITE = "academic:write"
