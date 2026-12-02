@@ -9,6 +9,8 @@ from app.models.user import Permission, Role, RolePermission, RoleNameEnum, Perm
 
 # Human-readable labels grouped by category.
 PERMISSION_LABELS = {
+    PermissionCode.USER_READ: ("View user accounts & documents", "Users"),
+    PermissionCode.USER_WRITE: ("Create / edit user accounts & documents", "Users"),
     PermissionCode.ACADEMIC_READ: ("View academic structure", "Academic"),
     PermissionCode.ACADEMIC_WRITE: ("Create / edit academic structure", "Academic"),
     PermissionCode.ACADEMIC_SESSION_ACTIVATE: ("Switch / activate academic session", "Academic"),

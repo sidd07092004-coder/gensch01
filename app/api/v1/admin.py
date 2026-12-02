@@ -2,7 +2,7 @@ import os
 import uuid
 import shutil
 from datetime import date, datetime, timedelta
-from typing import List, Optional
+from typing import List, Optional, Literal
 from uuid import UUID
 
 from fastapi import (
@@ -172,11 +172,17 @@ ALLOWED_VIDEO_CONTENT_TYPES = {
     "video/webm": ".webm",
     "video/quicktime": ".mov",
 }
+ALLOWED_DOCUMENT_CONTENT_TYPES = {
+    **ALLOWED_IMAGE_CONTENT_TYPES,
+    "application/pdf": ".pdf",
+}
 # WebP uses a RIFF container; both spill their format tag within the first
 # 12 bytes, so the same signature check covers both.
 MAX_IMAGE_UPLOAD_BYTES = 10 * 1024 * 1024      # 10 MB
 MAX_VIDEO_UPLOAD_BYTES = 100 * 1024 * 1024     # 100 MB
+MAX_DOCUMENT_UPLOAD_BYTES = 15 * 1024 * 1024   # 15 MB
 MAGIC_CHECK_BYTES = 12
+
 
 def _decrypt_and_validate_password(raw_or_encrypted: str) -> str:
     try:
@@ -186,12 +192,8 @@ def _decrypt_and_validate_password(raw_or_encrypted: str) -> str:
     validate_password_strength(plain)
     return plain
 
-def _canonical_extension(content_type: str) -> str | None:
-    """Map a declared media type to a whitelisted extension.
 
-    Returns None for anything not explicitly allowed (unknown extension,
-    HTML, SVG, executables, etc.).
-    """
+def _canonical_extension(content_type: str) -> str | None:
     norm = (content_type or "").split(";")[0].strip().lower()
     return (
         ALLOWED_IMAGE_CONTENT_TYPES.get(norm)
@@ -200,11 +202,6 @@ def _canonical_extension(content_type: str) -> str | None:
 
 
 def _matches_magic_number(data: bytes, content_type: str) -> bool:
-    """Minimal signature check: PNG / JPEG / GIF / WebP / MP4 / WebM / MOV.
-
-    Not a full file sniff, but blocks trivial content-type spoofing where a
-    client uploads HTML/script bytes labeled as an image.
-    """
     head = data[:MAGIC_CHECK_BYTES]
     norm = (content_type or "").split(";")[0].strip().lower()
     if norm in ("image/png",):
@@ -216,7 +213,6 @@ def _matches_magic_number(data: bytes, content_type: str) -> bool:
     if norm in ("image/webp",):
         return len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP"
     if norm in ("video/mp4", "video/quicktime"):
-        # ftyp box at offset 4 covers mp4/mov variants.
         return len(head) >= 12 and head[4:8] == b"ftyp"
     if norm in ("video/webm",):
         return len(head) >= 4 and head[:4] == b"\x1a\x45\xdf\xa3"
@@ -242,11 +238,7 @@ async def _read_upload_limited(file: UploadFile, max_bytes: int) -> bytes:
 
 
 def _safe_storage_path(directory: str, filename: str) -> str:
-    """Join `directory` + `filename` ensuring the result stays inside dir.
-
-    `filename` is always server-generated ({uuid}.{ext}), but this is a cheap
-    defense-in-depth guard against path traversal should that ever change.
-    """
+    """Join `directory` + `filename` ensuring the result stays inside dir."""
     filename = os.path.basename(filename)
     resolved_dir = os.path.realpath(directory)
     candidate = os.path.join(directory, filename)
@@ -255,6 +247,44 @@ def _safe_storage_path(directory: str, filename: str) -> str:
     if not (resolved_candidate == resolved_dir or resolved_candidate.startswith(prefix)):
         raise HTTPException(status_code=400, detail="Invalid file path")
     return candidate
+
+
+async def _save_validated_document(
+    file: UploadFile,
+    *,
+    image_only: bool = False,
+) -> str:
+    content_type = (file.content_type or "").split(";")[0].strip().lower()
+    allowed = ALLOWED_IMAGE_CONTENT_TYPES if image_only else ALLOWED_DOCUMENT_CONTENT_TYPES
+    if content_type not in allowed:
+        allowed_label = "PNG, JPEG, WebP, GIF" if image_only else "PNG, JPEG, WebP, GIF, PDF"
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported file type. Allowed: {allowed_label}.",
+        )
+    ext = allowed[content_type]
+
+    data = await _read_upload_limited(
+        file, MAX_IMAGE_UPLOAD_BYTES if image_only else MAX_DOCUMENT_UPLOAD_BYTES
+    )
+    if not data:
+        raise HTTPException(status_code=400, detail="Empty file")
+
+    if content_type == "application/pdf":
+        if not data[:5].startswith(b"%PDF-"):
+            raise HTTPException(status_code=400, detail="Invalid PDF file header.")
+    elif not _matches_magic_number(data, content_type):
+        raise HTTPException(
+            status_code=400,
+            detail="File content does not match the declared image type.",
+        )
+
+    os.makedirs(DOCS_STORAGE_DIR, exist_ok=True)
+    filename = f"{uuid.uuid4().hex}{ext}"
+    saved_path = _safe_storage_path(DOCS_STORAGE_DIR, filename)
+    with open(saved_path, "wb") as buffer:
+        buffer.write(data)
+    return saved_path
 
 
 # =============================================================================
@@ -3664,3 +3694,435 @@ async def promote_students(payload: PromotionRequest, db: AsyncSession = Depends
 
     await db.commit()
     return {"status": "success", "promoted": promoted, "errors": errors}
+
+@router.post(
+    "/users/{user_id}/upload",
+    status_code=200,
+    dependencies=[Depends(require_admin)],
+)
+async def upload_user_document(
+    user_id: UUID,
+    doc_type: Literal["profile_photo", "id_document"] = Form(...),
+    file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_async_db),
+):
+    user = await db.get(User, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    saved_path = await _save_validated_document(
+        file, image_only=(doc_type == "profile_photo")
+    )
+    field_name = f"{doc_type}_url"
+    setattr(user, field_name, saved_path)
+    await db.commit()
+    await db.refresh(user)
+    return {
+        "status": "success",
+        "user_id": str(user.id),
+        "doc_type": doc_type,
+        "url": saved_path,
+    }
+
+def _delete_stored_file(file_url: str | None) -> None:
+    if not file_url:
+        return
+    filename = os.path.basename(file_url)
+    candidate = _safe_storage_path(DOCS_STORAGE_DIR, filename)
+    if os.path.isfile(candidate):
+        os.remove(candidate)
+
+
+def _serialize_entity_documents(
+    entity_type: str,
+    entity_id: UUID,
+    doc_map: dict[str, str | None],
+) -> dict:
+    return {
+        "entity_type": entity_type,
+        "entity_id": str(entity_id),
+        "documents": {
+            doc_type: {
+                "url": url,
+                "uploaded": bool(url),
+            }
+            for doc_type, url in doc_map.items()
+        },
+    }
+
+USER_DOC_TYPES = Literal["profile_photo", "id_document"]
+
+
+@router.get(
+    "/users/{user_id}/documents",
+    status_code=200,
+    dependencies=[Depends(require_permission("user:read"))],
+)
+async def get_user_documents(
+    user_id: UUID,
+    doc_type: Optional[USER_DOC_TYPES] = Query(None),
+    db: AsyncSession = Depends(get_async_db),
+):
+    user = await db.get(User, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    all_docs = {
+        "profile_photo": user.profile_photo_url,
+        "id_document": user.id_document_url,
+    }
+    if doc_type:
+        return _serialize_entity_documents("user", user.id, {doc_type: all_docs[doc_type]})
+    return _serialize_entity_documents("user", user.id, all_docs)
+
+
+@router.post(
+    "/users/{user_id}/documents",
+    status_code=201,
+    dependencies=[Depends(require_permission("user:write"))],
+)
+async def create_user_document(
+    user_id: UUID,
+    doc_type: USER_DOC_TYPES = Form(...),
+    file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_async_db),
+):
+    user = await db.get(User, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    field_name = f"{doc_type}_url"
+    if getattr(user, field_name):
+        raise HTTPException(
+            status_code=409,
+            detail=f"{doc_type} already exists. Use PUT to replace it.",
+        )
+
+    saved_path = await _save_validated_document(file, image_only=(doc_type == "profile_photo"))
+    setattr(user, field_name, saved_path)
+    await db.commit()
+    await db.refresh(user)
+    return {"status": "created", "user_id": str(user.id), "doc_type": doc_type, "url": saved_path}
+
+
+@router.put(
+    "/users/{user_id}/documents",
+    status_code=200,
+    dependencies=[Depends(require_permission("user:write"))],
+)
+async def update_user_document(
+    user_id: UUID,
+    doc_type: USER_DOC_TYPES = Form(...),
+    file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_async_db),
+):
+    user = await db.get(User, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    field_name = f"{doc_type}_url"
+    old_url = getattr(user, field_name)
+    saved_path = await _save_validated_document(file, image_only=(doc_type == "profile_photo"))
+
+    setattr(user, field_name, saved_path)
+    await db.commit()
+    await db.refresh(user)
+    _delete_stored_file(old_url)
+    return {"status": "updated", "user_id": str(user.id), "doc_type": doc_type, "url": saved_path}
+
+
+@router.delete(
+    "/users/{user_id}/documents/{doc_type}",
+    status_code=200,
+    dependencies=[Depends(require_permission("user:write"))],
+)
+async def delete_user_document(
+    user_id: UUID,
+    doc_type: USER_DOC_TYPES,
+    db: AsyncSession = Depends(get_async_db),
+):
+    user = await db.get(User, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    field_name = f"{doc_type}_url"
+    old_url = getattr(user, field_name)
+    if not old_url:
+        raise HTTPException(status_code=404, detail=f"No {doc_type} found for user")
+
+    setattr(user, field_name, None)
+    await db.commit()
+    _delete_stored_file(old_url)
+    return {"status": "deleted", "user_id": str(user.id), "doc_type": doc_type}
+
+TEACHER_DOC_TYPES = Literal["profile_photo", "id_document", "qualification_document"]
+
+
+@router.get(
+    "/teachers/{teacher_id}/documents",
+    status_code=200,
+    dependencies=[Depends(require_permission("teacher:read"))],
+)
+async def get_teacher_documents(
+    teacher_id: UUID,
+    doc_type: Optional[TEACHER_DOC_TYPES] = Query(None),
+    db: AsyncSession = Depends(get_async_db),
+):
+    teacher = await db.get(Teacher, teacher_id)
+    if not teacher:
+        raise HTTPException(status_code=404, detail="Teacher not found")
+
+    all_docs = {
+        "profile_photo": teacher.profile_photo_url,
+        "id_document": teacher.id_document_url,
+        "qualification_document": teacher.qualification_document_url,
+    }
+    if doc_type:
+        return _serialize_entity_documents("teacher", teacher.id, {doc_type: all_docs[doc_type]})
+    return _serialize_entity_documents("teacher", teacher.id, all_docs)
+
+
+@router.post(
+    "/teachers/{teacher_id}/documents",
+    status_code=201,
+    dependencies=[Depends(require_permission("teacher:write"))],
+)
+async def create_teacher_document(
+    teacher_id: UUID,
+    doc_type: TEACHER_DOC_TYPES = Form(...),
+    file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_async_db),
+):
+    teacher = await db.get(Teacher, teacher_id)
+    if not teacher:
+        raise HTTPException(status_code=404, detail="Teacher not found")
+
+    field_name = f"{doc_type}_url"
+    if getattr(teacher, field_name):
+        raise HTTPException(
+            status_code=409,
+            detail=f"{doc_type} already exists. Use PUT to replace it.",
+        )
+
+    saved_path = await _save_validated_document(file, image_only=(doc_type == "profile_photo"))
+    setattr(teacher, field_name, saved_path)
+    await db.commit()
+    await db.refresh(teacher)
+    return {"status": "created", "teacher_id": str(teacher.id), "doc_type": doc_type, "url": saved_path}
+
+
+@router.put(
+    "/teachers/{teacher_id}/documents",
+    status_code=200,
+    dependencies=[Depends(require_permission("teacher:write"))],
+)
+async def update_teacher_document(
+    teacher_id: UUID,
+    doc_type: TEACHER_DOC_TYPES = Form(...),
+    file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_async_db),
+):
+    teacher = await db.get(Teacher, teacher_id)
+    if not teacher:
+        raise HTTPException(status_code=404, detail="Teacher not found")
+
+    field_name = f"{doc_type}_url"
+    old_url = getattr(teacher, field_name)
+    saved_path = await _save_validated_document(file, image_only=(doc_type == "profile_photo"))
+
+    setattr(teacher, field_name, saved_path)
+    await db.commit()
+    await db.refresh(teacher)
+    _delete_stored_file(old_url)
+    return {"status": "updated", "teacher_id": str(teacher.id), "doc_type": doc_type, "url": saved_path}
+
+
+@router.delete(
+    "/teachers/{teacher_id}/documents/{doc_type}",
+    status_code=200,
+    dependencies=[Depends(require_permission("teacher:write"))],
+)
+async def delete_teacher_document(
+    teacher_id: UUID,
+    doc_type: TEACHER_DOC_TYPES,
+    db: AsyncSession = Depends(get_async_db),
+):
+    teacher = await db.get(Teacher, teacher_id)
+    if not teacher:
+        raise HTTPException(status_code=404, detail="Teacher not found")
+
+    field_name = f"{doc_type}_url"
+    old_url = getattr(teacher, field_name)
+    if not old_url:
+        raise HTTPException(status_code=404, detail=f"No {doc_type} found for teacher")
+
+    setattr(teacher, field_name, None)
+    await db.commit()
+    _delete_stored_file(old_url)
+    return {"status": "deleted", "teacher_id": str(teacher.id), "doc_type": doc_type}
+
+STUDENT_DOC_TYPES = Literal["profile_photo", "id_document", "birth_certificate"]
+
+
+@router.get(
+    "/students/{student_id}/documents",
+    status_code=200,
+    dependencies=[Depends(require_permission("student:read"))],
+)
+async def get_student_documents(
+    student_id: UUID,
+    doc_type: Optional[STUDENT_DOC_TYPES] = Query(None),
+    db: AsyncSession = Depends(get_async_db),
+):
+    student = await db.get(Student, student_id)
+    if not student:
+        raise HTTPException(status_code=404, detail="Student not found")
+
+    all_docs = {
+        "profile_photo": student.profile_photo_url,
+        "id_document": student.id_document_url,
+        "birth_certificate": student.birth_certificate_url,
+    }
+    if doc_type:
+        return _serialize_entity_documents("student", student.id, {doc_type: all_docs[doc_type]})
+    return _serialize_entity_documents("student", student.id, all_docs)
+
+
+@router.post(
+    "/students/{student_id}/documents",
+    status_code=201,
+    dependencies=[Depends(require_permission("student:write"))],
+)
+async def create_student_document(
+    student_id: UUID,
+    doc_type: STUDENT_DOC_TYPES = Form(...),
+    file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_async_db),
+):
+    student = await db.get(Student, student_id)
+    if not student:
+        raise HTTPException(status_code=404, detail="Student not found")
+
+    field_name = f"{doc_type}_url"
+    if getattr(student, field_name):
+        raise HTTPException(
+            status_code=409,
+            detail=f"{doc_type} already exists. Use PUT to replace it.",
+        )
+
+    saved_path = await _save_validated_document(file, image_only=(doc_type == "profile_photo"))
+    setattr(student, field_name, saved_path)
+    await db.commit()
+    await db.refresh(student)
+    return {"status": "created", "student_id": str(student.id), "doc_type": doc_type, "url": saved_path}
+
+
+@router.put(
+    "/students/{student_id}/documents",
+    status_code=200,
+    dependencies=[Depends(require_permission("student:write"))],
+)
+async def update_student_document(
+    student_id: UUID,
+    doc_type: STUDENT_DOC_TYPES = Form(...),
+    file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_async_db),
+):
+    student = await db.get(Student, student_id)
+    if not student:
+        raise HTTPException(status_code=404, detail="Student not found")
+
+    field_name = f"{doc_type}_url"
+    old_url = getattr(student, field_name)
+    saved_path = await _save_validated_document(file, image_only=(doc_type == "profile_photo"))
+
+    setattr(student, field_name, saved_path)
+    await db.commit()
+    await db.refresh(student)
+    _delete_stored_file(old_url)
+    return {"status": "updated", "student_id": str(student.id), "doc_type": doc_type, "url": saved_path}
+
+
+@router.delete(
+    "/students/{student_id}/documents/{doc_type}",
+    status_code=200,
+    dependencies=[Depends(require_permission("student:write"))],
+)
+async def delete_student_document(
+    student_id: UUID,
+    doc_type: STUDENT_DOC_TYPES,
+    db: AsyncSession = Depends(get_async_db),
+):
+    student = await db.get(Student, student_id)
+    if not student:
+        raise HTTPException(status_code=404, detail="Student not found")
+
+    field_name = f"{doc_type}_url"
+    old_url = getattr(student, field_name)
+    if not old_url:
+        raise HTTPException(status_code=404, detail=f"No {doc_type} found for student")
+
+    setattr(student, field_name, None)
+    await db.commit()
+    _delete_stored_file(old_url)
+    return {"status": "deleted", "student_id": str(student.id), "doc_type": doc_type}
+
+
+@router.post(
+    "/teachers/{teacher_id}/upload",
+    status_code=200,
+    dependencies=[Depends(require_permission("teacher:write"))],
+)
+async def upload_teacher_document(
+    teacher_id: UUID,
+    doc_type: Literal["profile_photo", "id_document", "qualification_document"] = Form(...),
+    file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_async_db),
+):
+    teacher = await db.get(Teacher, teacher_id)
+    if not teacher:
+        raise HTTPException(status_code=404, detail="Teacher not found")
+
+    saved_path = await _save_validated_document(
+        file, image_only=(doc_type == "profile_photo")
+    )
+    field_name = f"{doc_type}_url"
+    setattr(teacher, field_name, saved_path)
+    await db.commit()
+    await db.refresh(teacher)
+    return {
+        "status": "success",
+        "teacher_id": str(teacher.id),
+        "doc_type": doc_type,
+        "url": saved_path,
+    }
+
+
+@router.post(
+    "/students/{student_id}/upload",
+    status_code=200,
+    dependencies=[Depends(require_permission("student:write"))],
+)
+async def upload_student_document(
+    student_id: UUID,
+    doc_type: Literal["profile_photo", "id_document", "birth_certificate"] = Form(...),
+    file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_async_db),
+):
+    student = await db.get(Student, student_id)
+    if not student:
+        raise HTTPException(status_code=404, detail="Student not found")
+
+    saved_path = await _save_validated_document(
+        file, image_only=(doc_type == "profile_photo")
+    )
+    field_name = f"{doc_type}_url"
+    setattr(student, field_name, saved_path)
+    await db.commit()
+    await db.refresh(student)
+    return {
+        "status": "success",
+        "student_id": str(student.id),
+        "doc_type": doc_type,
+        "url": saved_path,
+    }

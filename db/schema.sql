@@ -579,3 +579,17 @@ ON CONFLICT (role_name) DO NOTHING;
 
 ALTER TABLE teachers
 ADD COLUMN IF NOT EXISTS per_day_leave_deduction NUMERIC(10,2) DEFAULT NULL;
+-- User & document RBAC permissions (ADMIN, SUPER_ADMIN, and custom roles only)
+INSERT INTO permissions (permission_code, permission_name, category)
+VALUES
+    ('user:read', 'View user accounts and user documents', 'Users'),
+    ('user:write', 'Create, update, and delete user accounts and user documents', 'Users')
+ON CONFLICT (permission_code) DO NOTHING;
+
+INSERT INTO role_permissions (role_id, permission_id)
+SELECT r.id, p.id
+FROM roles r
+CROSS JOIN permissions p
+WHERE r.role_name IN ('ADMIN', 'SUPER_ADMIN')
+  AND p.permission_code IN ('user:read', 'user:write')
+ON CONFLICT DO NOTHING;
