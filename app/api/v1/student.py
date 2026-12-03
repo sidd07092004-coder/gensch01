@@ -101,6 +101,9 @@ async def get_my_profile(
         "admission_date": student.admission_date,
         "email": user.email,
         "phone_number": user.phone_number,
+        "profile_photo_url": student.profile_photo_url,
+        "id_document_url": student.id_document_url,
+        "birth_certificate_url": student.birth_certificate_url,
     }
 
 

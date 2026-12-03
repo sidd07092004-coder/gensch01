@@ -4,7 +4,7 @@ verify_ssl = true
 name = "pypi"
 
 [packages]
-fastapi = "==0.110.0"
+fastapi = "*"
 uvicorn = "==0.28.0"
 python-multipart = "==0.0.9"
 sqlalchemy = "==2.0.28"
