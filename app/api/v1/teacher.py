@@ -144,6 +144,9 @@ def _teacher_response(teacher: Teacher, user: User) -> TeacherResponse:
         joining_date=teacher.joining_date,
         leaving_date=teacher.leaving_date,
         qualification=teacher.qualification,
+        profile_photo_url=teacher.profile_photo_url,
+        id_document_url=teacher.id_document_url,
+        qualification_document_url=teacher.qualification_document_url,
         base_salary=float(teacher.base_salary),
         per_day_leave_deduction=(
             float(teacher.per_day_leave_deduction)

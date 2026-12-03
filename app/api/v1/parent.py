@@ -163,6 +163,9 @@ async def child_profile(
         "guardian_phone": s.guardian_phone,
         "address": s.address,
         "admission_date": s.admission_date,
+        "profile_photo_url": s.profile_photo_url,
+        "id_document_url": s.id_document_url,
+        "birth_certificate_url": s.birth_certificate_url,
     }
 
 

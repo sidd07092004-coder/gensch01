@@ -4068,61 +4068,61 @@ async def delete_student_document(
     return {"status": "deleted", "student_id": str(student.id), "doc_type": doc_type}
 
 
-@router.post(
-    "/teachers/{teacher_id}/upload",
-    status_code=200,
-    dependencies=[Depends(require_permission("teacher:write"))],
-)
-async def upload_teacher_document(
-    teacher_id: UUID,
-    doc_type: Literal["profile_photo", "id_document", "qualification_document"] = Form(...),
-    file: UploadFile = File(...),
-    db: AsyncSession = Depends(get_async_db),
-):
-    teacher = await db.get(Teacher, teacher_id)
-    if not teacher:
-        raise HTTPException(status_code=404, detail="Teacher not found")
+# @router.post(
+#     "/teachers/{teacher_id}/upload",
+#     status_code=200,
+#     dependencies=[Depends(require_permission("teacher:write"))],
+# )
+# async def upload_teacher_document(
+#     teacher_id: UUID,
+#     doc_type: Literal["profile_photo", "id_document", "qualification_document"] = Form(...),
+#     file: UploadFile = File(...),
+#     db: AsyncSession = Depends(get_async_db),
+# ):
+#     teacher = await db.get(Teacher, teacher_id)
+#     if not teacher:
+#         raise HTTPException(status_code=404, detail="Teacher not found")
 
-    saved_path = await _save_validated_document(
-        file, image_only=(doc_type == "profile_photo")
-    )
-    field_name = f"{doc_type}_url"
-    setattr(teacher, field_name, saved_path)
-    await db.commit()
-    await db.refresh(teacher)
-    return {
-        "status": "success",
-        "teacher_id": str(teacher.id),
-        "doc_type": doc_type,
-        "url": saved_path,
-    }
+#     saved_path = await _save_validated_document(
+#         file, image_only=(doc_type == "profile_photo")
+#     )
+#     field_name = f"{doc_type}_url"
+#     setattr(teacher, field_name, saved_path)
+#     await db.commit()
+#     await db.refresh(teacher)
+#     return {
+#         "status": "success",
+#         "teacher_id": str(teacher.id),
+#         "doc_type": doc_type,
+#         "url": saved_path,
+#     }
 
 
-@router.post(
-    "/students/{student_id}/upload",
-    status_code=200,
-    dependencies=[Depends(require_permission("student:write"))],
-)
-async def upload_student_document(
-    student_id: UUID,
-    doc_type: Literal["profile_photo", "id_document", "birth_certificate"] = Form(...),
-    file: UploadFile = File(...),
-    db: AsyncSession = Depends(get_async_db),
-):
-    student = await db.get(Student, student_id)
-    if not student:
-        raise HTTPException(status_code=404, detail="Student not found")
+# @router.post(
+#     "/students/{student_id}/upload",
+#     status_code=200,
+#     dependencies=[Depends(require_permission("student:write"))],
+# )
+# async def upload_student_document(
+#     student_id: UUID,
+#     doc_type: Literal["profile_photo", "id_document", "birth_certificate"] = Form(...),
+#     file: UploadFile = File(...),
+#     db: AsyncSession = Depends(get_async_db),
+# ):
+#     student = await db.get(Student, student_id)
+#     if not student:
+#         raise HTTPException(status_code=404, detail="Student not found")
 
-    saved_path = await _save_validated_document(
-        file, image_only=(doc_type == "profile_photo")
-    )
-    field_name = f"{doc_type}_url"
-    setattr(student, field_name, saved_path)
-    await db.commit()
-    await db.refresh(student)
-    return {
-        "status": "success",
-        "student_id": str(student.id),
-        "doc_type": doc_type,
-        "url": saved_path,
-    }
+#     saved_path = await _save_validated_document(
+#         file, image_only=(doc_type == "profile_photo")
+#     )
+#     field_name = f"{doc_type}_url"
+#     setattr(student, field_name, saved_path)
+#     await db.commit()
+#     await db.refresh(student)
+#     return {
+#         "status": "success",
+#         "student_id": str(student.id),
+#         "doc_type": doc_type,
+#         "url": saved_path,
+#     }
