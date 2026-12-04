@@ -1305,6 +1305,31 @@ async def update_student(student_id: UUID, payload: StudentUpdate, db: AsyncSess
             raise HTTPException(status_code=422, detail=str(e))
         if student.user:
             student.user.password_hash = hash_password(plain_password)
+        else:
+            login_email = student.email
+            if not login_email:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Student email is required to create a login account",
+                )
+            dup_email = await db.execute(select(User).where(User.email == login_email))
+            if dup_email.scalar_one_or_none():
+                raise HTTPException(status_code=400, detail="Email already registered")
+            if student.secondary_phone:
+                dup_phone = await db.execute(
+                    select(User).where(User.phone_number == student.secondary_phone)
+                )
+                if dup_phone.scalar_one_or_none():
+                    raise HTTPException(status_code=400, detail="Phone number already registered")
+            new_user = User(
+                email=login_email,
+                phone_number=student.secondary_phone,
+                password_hash=hash_password(plain_password),
+            )
+            db.add(new_user)
+            await db.flush()
+            student.user_id = str(new_user.id)
+            await _assign_role(db, new_user, RoleNameEnum.STUDENT.value)
 
     await db.commit()
     result = await db.execute(
