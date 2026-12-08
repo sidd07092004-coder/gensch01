@@ -1,4 +1,6 @@
+import calendar
 import os
+import secrets
 import uuid
 import shutil
 from datetime import date, datetime, timedelta
@@ -28,6 +30,7 @@ from app.api.dependencies import (
     require_permission,
     require_super_admin,
     get_current_user,
+    user_has_permission,
     user_is_super_admin,
 )
 from app.models.base import Base
@@ -42,6 +45,8 @@ from app.models.user import (
     RoleNameEnum,
     GenderEnum,
     TeacherStatusEnum,
+    StaffTypeEnum,
+    PermissionCode,
 )
 from app.models.academic import (
     AcademicSession,
@@ -52,10 +57,21 @@ from app.models.academic import (
     ClassSubject,
     EnrollmentStatusEnum,
 )
-from app.models.enrolment import StudentApplication, StudentAcademicEnrollment, ApplicationStatusEnum
-from app.models.attendance import StudentAttendanceLog, AttendanceStateEnum, TeacherAttendanceLog
+from app.models.enrolment import (
+    StudentApplication,
+    StudentAcademicEnrollment,
+    StudentParentLink,
+    ApplicationStatusEnum,
+)
+from app.models.operations import TimetableSlot
+from app.models.attendance import (
+    StudentAttendanceLog,
+    AttendanceStateEnum,
+    TeacherAttendanceLog,
+    TeacherAttendanceStateEnum,
+)
 from app.models.grade import ExamTerm, ExamSchedule, AcademicGrade
-from app.models.holiday import Holiday, HolidayTargetEnum
+from app.models.holiday import Holiday, HolidayCalendar, HolidayTargetEnum
 from app.models.notification import SystemNotice, NoticeTargetEnum
 from app.models.gallery import GalleryAlbum, GalleryAsset, MediaTypeEnum
 from app.models.accounting import (
@@ -67,6 +83,7 @@ from app.models.accounting import (
     SalaryHistory,
     FeeStatusEnum,
     AdjustmentTypeEnum,
+    SalaryLedgerSourceEnum,
     SalaryTransactionTypeEnum,
     SalaryPayoutStatusEnum,
 )
@@ -77,10 +94,13 @@ from app.schemas.user import (
     AdminResponse,
     AdminUpdate,
     TeacherCreate,
+    TeacherLinkExistingCreate,
     TeacherUpdate,
     TeacherResponse,
     StudentUpdate,
     StudentResponse,
+    build_teacher_response,
+    format_full_name,
 )
 from app.schemas.academic import (
     AcademicSessionCreate,
@@ -119,7 +139,16 @@ from app.schemas.attendance import (
     DailyTeacherAttendanceBulkSubmit,
     TeacherAttendanceUpdate,
     TeacherAttendanceResponse,
+    TeacherAttendanceSummaryResponse,
 )
+from app.services.staff_hr import (
+    applicable_holiday_targets_for_staff,
+    build_admin_attendance_summary,
+    get_blocking_holiday,
+    serialize_attendance_log,
+    validate_employee_for_attendance,
+)
+from app.services.holiday_calendars import ensure_calendar_compatible_with_staff_type
 from app.schemas.holiday import HolidayCreate, HolidayUpdate, HolidayResponse
 from app.schemas.notification import NoticeCreate, NoticeUpdate, NoticeResponse
 from app.schemas.gallery import AlbumCreate, AlbumUpdate, YoutubeLinkPayload
@@ -143,7 +172,11 @@ from app.schemas.accounting import (
 )
 from app.schemas.application import ApplicationReviewRequest, ApplicationEnrollRequest, StudentApplicationResponse
 from app.services.fee_cron import generate_monthly_fees_job
-from app.services.payroll_engine import PayrollEngineService
+from app.services.payroll_engine import (
+    PayrollEngineService,
+    _q as _dec_q,
+    compute_payout_status,
+)
 from app.services.notification_cron import NotificationCronService
 from pydantic import BaseModel, Field
 
@@ -800,34 +833,39 @@ async def update_admin(
     )
 
 
-@router.delete("/admins/{admin_id}", response_model=AdminResponse, dependencies=[Depends(require_super_admin)])
-async def deactivate_admin(
-    admin_id: UUID,
-    db: AsyncSession = Depends(get_async_db),
-    current_user: User = Depends(get_current_user),
-):
-    admin_id = str(admin_id)
-    result = await db.execute(select(Admin).options(selectinload(Admin.user)).where(Admin.id == admin_id))
-    admin = result.scalar_one_or_none()
-    if not admin:
-        raise HTTPException(status_code=404, detail="Admin not found")
+_DISALLOWED_EMPLOYEE_ASSIGN_ROLES = {
+    RoleNameEnum.SUPER_ADMIN.value,
+    RoleNameEnum.ADMIN.value,
+    RoleNameEnum.STUDENT.value,
+    RoleNameEnum.PARENT.value,
+}
 
-    # Guard 1: a SUPER_ADMIN must not deactivate their own account.
-    if str(current_user.id) == admin_id:
+
+def _clean_optional_str(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return None
+    stripped = value.strip()
+    return stripped or None
+
+
+async def _ensure_super_admin_deactivation_safe(
+    db: AsyncSession,
+    current_user: User,
+    target_user_id: str,
+) -> None:
+    """Prevent self-deactivation or deactivating the last active SUPER_ADMIN."""
+    if str(current_user.id) == target_user_id:
         raise HTTPException(
             status_code=400,
             detail="You cannot deactivate your own admin account.",
         )
 
-    # Guard 2: never deactivate the last active SUPER_ADMIN account. This
-    # prevents a single stale/non-rotating credential from locking everyone
-    # out of the governance surface.
     target_is_super_admin = (
         await db.execute(
             select(func.count(UserRole.user_id))
             .join(Role, Role.id == UserRole.role_id)
             .where(
-                UserRole.user_id == admin_id,
+                UserRole.user_id == target_user_id,
                 Role.role_name == RoleNameEnum.SUPER_ADMIN.value,
             )
         )
@@ -849,6 +887,136 @@ async def deactivate_admin(
                 status_code=400,
                 detail="Cannot deactivate the last active SUPER_ADMIN account.",
             )
+
+
+async def _guard_admin_linked_employee_mutation(
+    db: AsyncSession,
+    current_user: User,
+    target_user: Optional[User],
+    *,
+    deactivating: bool = False,
+) -> None:
+    """Only a SUPER_ADMIN may link, edit, or deactivate an ADMIN/SUPER_ADMIN user."""
+    if not target_user:
+        return
+    target_roles = {r.role_name for r in (target_user.roles or [])}
+    if RoleNameEnum.ADMIN.value in target_roles or RoleNameEnum.SUPER_ADMIN.value in target_roles:
+        if not user_is_super_admin(current_user):
+            raise HTTPException(
+                status_code=403,
+                detail="Only a Super Admin can link or modify an ADMIN/SUPER_ADMIN employee account.",
+            )
+        if deactivating:
+            await _ensure_super_admin_deactivation_safe(db, current_user, str(target_user.id))
+
+
+async def _resolve_employee_roles(
+    db: AsyncSession,
+    *,
+    current_user: User,
+    staff_type: StaffTypeEnum,
+    login_enabled: bool,
+    role_ids: Optional[List[int]],
+    for_existing_user: bool = False,
+) -> List[Role]:
+    """Validate and resolve roles for TEACHING vs NON_TEACHING staff onboarding/linking."""
+    unique_ids = list(dict.fromkeys(role_ids or []))
+    if not login_enabled:
+        if unique_ids:
+            raise HTTPException(status_code=400, detail="Non-login employees cannot be assigned portal roles.")
+        if staff_type == StaffTypeEnum.TEACHING:
+            raise HTTPException(status_code=400, detail="TEACHING employees must have portal login enabled.")
+        return []
+
+    selected_roles: List[Role] = []
+    if unique_ids:
+        selected_roles = list(
+            (
+                await db.execute(
+                    select(Role)
+                    .options(selectinload(Role.permissions))
+                    .where(Role.id.in_(unique_ids))
+                )
+            ).scalars().all()
+        )
+        if len(selected_roles) < len(unique_ids):
+            raise HTTPException(status_code=400, detail="One or more role_ids are invalid.")
+
+    for role in selected_roles:
+        if role.role_name in _DISALLOWED_EMPLOYEE_ASSIGN_ROLES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Role '{role.role_name}' cannot be assigned through staff onboarding.",
+            )
+        if role.is_system and role.role_name != RoleNameEnum.TEACHER.value:
+            raise HTTPException(
+                status_code=400,
+                detail=f"System role '{role.role_name}' cannot be assigned through staff onboarding.",
+            )
+        perm_codes = {p.permission_code for p in (role.permissions or [])}
+        if PermissionCode.ALL.value in perm_codes:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Wildcard role '{role.role_name}' cannot be assigned as an operational role.",
+            )
+        if staff_type == StaffTypeEnum.NON_TEACHING and role.role_name == RoleNameEnum.TEACHER.value:
+            raise HTTPException(
+                status_code=400,
+                detail="Cannot assign the TEACHER role to a NON_TEACHING employee.",
+            )
+        for code in perm_codes:
+            if not user_has_permission(current_user, code):
+                raise HTTPException(
+                    status_code=403,
+                    detail=f"Cannot assign role '{role.role_name}' granting permission '{code}' that you do not hold.",
+                )
+
+    if staff_type == StaffTypeEnum.NON_TEACHING:
+        if not for_existing_user and not selected_roles:
+            raise HTTPException(
+                status_code=400,
+                detail="NON_TEACHING employees with portal login must be assigned at least one operational role.",
+            )
+        return selected_roles
+
+    # TEACHING staff must always hold the TEACHER system role.
+    teacher_role = (
+        await db.execute(select(Role).where(Role.role_name == RoleNameEnum.TEACHER.value))
+    ).scalar_one_or_none()
+    if not teacher_role:
+        teacher_role = Role(role_name=RoleNameEnum.TEACHER.value, role_label="Teacher", is_system=True)
+        db.add(teacher_role)
+        await db.flush()
+    if all(r.id != teacher_role.id for r in selected_roles):
+        selected_roles.append(teacher_role)
+    return selected_roles
+
+
+async def _fetch_teacher_with_user(db: AsyncSession, teacher_id: str) -> Optional[Teacher]:
+    result = await db.execute(
+        select(Teacher)
+        .options(
+            selectinload(Teacher.user).selectinload(User.roles),
+            selectinload(Teacher.user).selectinload(User.admin_profile),
+        )
+        .where(Teacher.id == teacher_id)
+    )
+    return result.scalar_one_or_none()
+
+
+@router.delete("/admins/{admin_id}", response_model=AdminResponse, dependencies=[Depends(require_super_admin)])
+async def deactivate_admin(
+    admin_id: UUID,
+    db: AsyncSession = Depends(get_async_db),
+    current_user: User = Depends(get_current_user),
+):
+    admin_id = str(admin_id)
+    result = await db.execute(select(Admin).options(selectinload(Admin.user)).where(Admin.id == admin_id))
+    admin = result.scalar_one_or_none()
+    if not admin:
+        raise HTTPException(status_code=404, detail="Admin not found")
+
+    await _ensure_super_admin_deactivation_safe(db, current_user, admin_id)
 
     if admin.user:
         admin.user.is_active = False
@@ -899,80 +1067,217 @@ async def onboard_teacher(
     db: AsyncSession = Depends(get_async_db),
     current_user: User = Depends(get_current_user),
 ):
-    plain_password = _decrypt_and_validate_password(payload.password)
     if payload.per_day_leave_deduction is not None and not user_is_super_admin(current_user):
         raise HTTPException(
             status_code=403,
             detail="Only a Super Admin can set or modify per-day leave deduction rates.",
         )
-    validate_password_strength(payload.password)
-    email_exists = await db.execute(select(User).where(User.email == payload.email))
-    if email_exists.scalar_one_or_none():
-        raise HTTPException(status_code=400, detail="Email already registered")
-    emp_exists = await db.execute(select(Teacher).where(Teacher.employee_code == payload.employee_code))
+
+    clean_phone = _clean_optional_str(payload.phone_number)
+    clean_emp_code = payload.employee_code.strip()
+    clean_first_name = payload.first_name.strip()
+    clean_last_name = _clean_optional_str(payload.last_name)
+    clean_designation = _clean_optional_str(payload.designation)
+    clean_qualification = _clean_optional_str(payload.qualification)
+
+    if not clean_emp_code or not clean_first_name:
+        raise HTTPException(status_code=400, detail="employee_code and first_name are required.")
+
+    assigned_roles = await _resolve_employee_roles(
+        db,
+        current_user=current_user,
+        staff_type=payload.staff_type,
+        login_enabled=payload.login_enabled,
+        role_ids=payload.role_ids,
+        for_existing_user=False,
+    )
+
+    if payload.login_enabled:
+        clean_email = str(payload.email).strip()
+        if clean_email.lower().endswith(".invalid"):
+            raise HTTPException(status_code=400, detail="Login-enabled employees cannot use a .invalid email.")
+        plain_password = _decrypt_and_validate_password(payload.password or "")
+        password_hash = hash_password(plain_password)
+        user_is_active = True
+        email_exists = await db.execute(select(User).where(User.email == clean_email))
+        if email_exists.scalar_one_or_none():
+            raise HTTPException(status_code=400, detail="Email already registered")
+    else:
+        if payload.email is not None or payload.password is not None:
+            raise HTTPException(
+                status_code=400,
+                detail="Do not provide email or password when login_enabled is false.",
+            )
+        clean_email = f"nonlogin-{uuid.uuid4().hex}@staff.internal.invalid"
+        password_hash = hash_password(secrets.token_urlsafe(48))
+        user_is_active = False
+
+    emp_exists = await db.execute(select(Teacher).where(Teacher.employee_code == clean_emp_code))
     if emp_exists.scalar_one_or_none():
         raise HTTPException(status_code=400, detail="Employee code already in use")
-    if payload.phone_number:
-        phone_exists = await db.execute(select(User).where(User.phone_number == payload.phone_number))
+    if clean_phone:
+        phone_exists = await db.execute(select(User).where(User.phone_number == clean_phone))
         if phone_exists.scalar_one_or_none():
             raise HTTPException(status_code=400, detail="Phone number already registered")
 
     user = User(
-        email=payload.email,
-        phone_number=payload.phone_number,
-        password_hash=hash_password(plain_password),
+        email=clean_email,
+        phone_number=clean_phone,
+        password_hash=password_hash,
+        is_active=user_is_active,
     )
     db.add(user)
-    await db.commit()
-    await db.refresh(user)
+    await db.flush()
 
     teacher = Teacher(
         id=str(user.id),
-        employee_code=payload.employee_code,
-        first_name=payload.first_name,
-        last_name=payload.last_name,
+        employee_code=clean_emp_code,
+        staff_type=payload.staff_type.value,
+        designation=clean_designation,
+        first_name=clean_first_name,
+        last_name=clean_last_name,
         gender=payload.gender.value if payload.gender else None,
         date_of_birth=payload.date_of_birth,
         joining_date=payload.joining_date,
-        qualification=payload.qualification,
+        leaving_date=payload.leaving_date,
+        qualification=clean_qualification,
         base_salary=payload.base_salary,
         per_day_leave_deduction=payload.per_day_leave_deduction,
         status=TeacherStatusEnum.ACTIVE,
     )
     db.add(teacher)
-    await _assign_role(db, user, RoleNameEnum.TEACHER.value)
+    for role in assigned_roles:
+        db.add(UserRole(user_id=str(user.id), role_id=role.id))
 
-    await db.commit()
-    await db.refresh(teacher)
-    return _teacher_response(teacher, user)
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(status_code=400, detail="Employee with these unique details already exists")
+
+    loaded = await _fetch_teacher_with_user(db, str(teacher.id))
+    return _teacher_response(loaded, loaded.user)
 
 
-def _teacher_response(teacher: Teacher, user: User) -> TeacherResponse:
-    return TeacherResponse(
-        id=str(teacher.id),
-        employee_code=teacher.employee_code,
-        first_name=teacher.first_name,
-        last_name=teacher.last_name,
-        gender=teacher.gender,
-        date_of_birth=teacher.date_of_birth,
-        joining_date=teacher.joining_date,
-        leaving_date=teacher.leaving_date,
-        qualification=teacher.qualification,
-        profile_photo_url= teacher.profile_photo_url,
-        id_document_url= teacher.id_document_url,
-        qualification_document_url= teacher.qualification_document_url,
-        base_salary=float(teacher.base_salary),
-        per_day_leave_deduction=(
-                    float(teacher.per_day_leave_deduction) 
-                    if teacher.per_day_leave_deduction is not None 
-                    else None 
-                    ),
-        status=teacher.status,
-        unpaid_salary_balance=float(teacher.unpaid_salary_balance or 0),
-        email=user.email,
-        phone_number=user.phone_number,
-        is_active=user.is_active,
+@router.post("/teachers/link-existing", response_model=TeacherResponse, status_code=201, dependencies=[Depends(require_permission("teacher:write"))])
+async def link_existing_user_as_employee(
+    payload: TeacherLinkExistingCreate,
+    db: AsyncSession = Depends(get_async_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Link an existing User (e.g. Admin / FEE_ADMIN / LIB_ADMIN) to a Teacher profile
+    without creating a duplicate User account."""
+    if payload.per_day_leave_deduction is not None and not user_is_super_admin(current_user):
+        raise HTTPException(
+            status_code=403,
+            detail="Only a Super Admin can set or modify per-day leave deduction rates.",
+        )
+
+    target_user_id = str(payload.user_id)
+    user = (
+        await db.execute(
+            select(User)
+            .options(
+                selectinload(User.roles).selectinload(Role.permissions),
+                selectinload(User.admin_profile),
+                selectinload(User.teacher_profile),
+                selectinload(User.student_profile),
+            )
+            .where(User.id == target_user_id)
+        )
+    ).scalar_one_or_none()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    if user.teacher_profile:
+        raise HTTPException(status_code=400, detail="User already has an employee profile")
+
+    existing_roles = {r.role_name for r in (user.roles or [])}
+    has_parent_link = (
+        await db.execute(
+            select(StudentParentLink.id)
+            .where(StudentParentLink.parent_user_id == target_user_id)
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if (
+        user.student_profile is not None
+        or has_parent_link is not None
+        or RoleNameEnum.PARENT.value in existing_roles
+        or RoleNameEnum.STUDENT.value in existing_roles
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="Parent and Student accounts cannot be converted into employee profiles.",
+        )
+
+    if not user.is_active:
+        raise HTTPException(status_code=400, detail="Cannot link an inactive user account")
+
+    await _guard_admin_linked_employee_mutation(db, current_user, user, deactivating=False)
+
+    if payload.staff_type == StaffTypeEnum.NON_TEACHING and RoleNameEnum.TEACHER.value in existing_roles:
+        raise HTTPException(
+            status_code=400,
+            detail="User holds the TEACHER role; remove the TEACHER role before linking as NON_TEACHING.",
+        )
+
+    clean_emp_code = payload.employee_code.strip()
+    clean_first_name = payload.first_name.strip()
+    if not clean_emp_code or not clean_first_name:
+        raise HTTPException(status_code=400, detail="employee_code and first_name are required.")
+
+    emp_exists = await db.execute(select(Teacher).where(Teacher.employee_code == clean_emp_code))
+    if emp_exists.scalar_one_or_none():
+        raise HTTPException(status_code=400, detail="Employee code already in use")
+
+    roles_to_add = await _resolve_employee_roles(
+        db,
+        current_user=current_user,
+        staff_type=payload.staff_type,
+        login_enabled=True,
+        role_ids=payload.role_ids,
+        for_existing_user=True,
     )
+
+    resolved_designation = _clean_optional_str(payload.designation)
+    if resolved_designation is None and user.admin_profile is not None:
+        resolved_designation = _clean_optional_str(user.admin_profile.designation)
+
+    teacher = Teacher(
+        id=target_user_id,
+        employee_code=clean_emp_code,
+        staff_type=payload.staff_type.value,
+        designation=resolved_designation,
+        first_name=clean_first_name,
+        last_name=_clean_optional_str(payload.last_name),
+        gender=payload.gender.value if payload.gender else None,
+        date_of_birth=payload.date_of_birth,
+        joining_date=payload.joining_date,
+        leaving_date=payload.leaving_date,
+        qualification=_clean_optional_str(payload.qualification),
+        base_salary=payload.base_salary,
+        per_day_leave_deduction=payload.per_day_leave_deduction,
+        status=TeacherStatusEnum.ACTIVE,
+    )
+    db.add(teacher)
+
+    existing_role_ids = {r.id for r in (user.roles or [])}
+    for role in roles_to_add:
+        if role.id not in existing_role_ids:
+            db.add(UserRole(user_id=target_user_id, role_id=role.id))
+
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(status_code=400, detail="Employee profile or role mapping already exists")
+
+    loaded = await _fetch_teacher_with_user(db, target_user_id)
+    return _teacher_response(loaded, loaded.user)
+
+
+def _teacher_response(teacher: Teacher, user: Optional[User]) -> TeacherResponse:
+    return build_teacher_response(teacher, user)
 
 async def _get_student_outstanding_balance(db: AsyncSession, student_id: str) -> float:
     monthly_q = (
@@ -1376,25 +1681,27 @@ async def deactivate_student(student_id: UUID, db: AsyncSession = Depends(get_as
 @router.get("/teachers", response_model=List[TeacherResponse], dependencies=[Depends(require_permission("teacher:read"))])
 async def list_teachers(
     status: Optional[str] = None,
+    staff_type: Optional[StaffTypeEnum] = None,
+    designation: Optional[str] = None,
     db: AsyncSession = Depends(get_async_db),
 ):
-    query = select(Teacher).options(selectinload(Teacher.user))
+    query = select(Teacher).options(selectinload(Teacher.user).selectinload(User.roles))
     if status:
         norm = status.strip().upper()
         if norm == "INACTIVE":
             query = query.where(Teacher.status != TeacherStatusEnum.ACTIVE)
         else:
             query = query.where(Teacher.status == TeacherStatusEnum(norm))
+    if staff_type is not None:
+        query = query.where(Teacher.staff_type == staff_type.value)
+    if designation:
+        query = query.where(Teacher.designation.ilike(f"%{designation.strip()}%"))
     result = await db.execute(query.order_by(Teacher.first_name))
     return [_teacher_response(t, t.user) for t in result.scalars().all()]
 
 @router.get("/teachers/{teacher_id}", response_model=TeacherResponse, dependencies=[Depends(require_permission("teacher:read"))])
 async def get_teacher(teacher_id: UUID, db: AsyncSession = Depends(get_async_db)):
-    teacher_id = str(teacher_id)
-    result = await db.execute(
-        select(Teacher).options(selectinload(Teacher.user)).where(Teacher.id == teacher_id)
-    )
-    teacher = result.scalar_one_or_none()
+    teacher = await _fetch_teacher_with_user(db, str(teacher_id))
     if not teacher:
         raise HTTPException(status_code=404, detail="Teacher not found")
     return _teacher_response(teacher, teacher.user)
@@ -1407,10 +1714,7 @@ async def update_teacher(
     current_user: User = Depends(get_current_user),
 ):
     teacher_id = str(teacher_id)
-    result = await db.execute(
-        select(Teacher).options(selectinload(Teacher.user)).where(Teacher.id == teacher_id)
-    )
-    teacher = result.scalar_one_or_none()
+    teacher = await _fetch_teacher_with_user(db, teacher_id)
     if not teacher:
         raise HTTPException(status_code=404, detail="Teacher not found")
 
@@ -1420,56 +1724,241 @@ async def update_teacher(
             status_code=403,
             detail="Only a Super Admin can set or modify per-day leave deduction rates.",
         )
+
+    new_status = teacher.status
     if "status" in data and data["status"] is not None:
-        new_status = data["status"].value if hasattr(data["status"], "value") else str(data["status"])
+        raw_status = data["status"].value if hasattr(data["status"], "value") else str(data["status"])
+        new_status = TeacherStatusEnum(raw_status)
         data["status"] = new_status
-        if new_status == TeacherStatusEnum.LEFT.value and not teacher.leaving_date and "leaving_date" not in data:
+        if new_status == TeacherStatusEnum.LEFT and not teacher.leaving_date and "leaving_date" not in data:
             data["leaving_date"] = date.today()
-        elif new_status == TeacherStatusEnum.ACTIVE.value and "leaving_date" not in data:
+        elif new_status == TeacherStatusEnum.ACTIVE and "leaving_date" not in data:
             data["leaving_date"] = None
+
+    await _guard_admin_linked_employee_mutation(
+        db,
+        current_user,
+        teacher.user,
+        deactivating=(
+            new_status in (TeacherStatusEnum.LEFT, TeacherStatusEnum.SUSPENDED)
+            or data.get("login_enabled") is False
+        ),
+    )
+
+    target_staff_type = StaffTypeEnum(teacher.staff_type)
+    if "staff_type" in data and data["staff_type"] is not None:
+        target_staff_type = (
+            data["staff_type"]
+            if isinstance(data["staff_type"], StaffTypeEnum)
+            else StaffTypeEnum(str(data["staff_type"]))
+        )
+        data["staff_type"] = target_staff_type.value
+
+        if teacher.staff_type == StaffTypeEnum.TEACHING.value and target_staff_type == StaffTypeEnum.NON_TEACHING:
+            has_class = (
+                await db.execute(
+                    select(TeacherClassAssignment.id)
+                    .where(TeacherClassAssignment.teacher_id == teacher_id)
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            has_subject = (
+                await db.execute(
+                    select(TeacherSubjectAssignment.id)
+                    .where(TeacherSubjectAssignment.teacher_id == teacher_id)
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            has_timetable = (
+                await db.execute(
+                    select(TimetableSlot.id)
+                    .where(TimetableSlot.teacher_id == teacher_id)
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            if has_class or has_subject or has_timetable:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Cannot change staff_type from TEACHING to NON_TEACHING while active class, subject, or timetable assignments exist.",
+                )
 
     phone_number = data.pop("phone_number", None)
     password = data.pop("password", None)
     email = data.pop("email", None)
+    login_enabled_param = data.pop("login_enabled", None)
+    role_ids_param = data.pop("role_ids", None)
+    has_role_ids_param = "role_ids" in payload.model_fields_set
+
+    if "designation" in data:
+        data["designation"] = _clean_optional_str(data["designation"])
+    if "last_name" in data:
+        data["last_name"] = _clean_optional_str(data["last_name"])
+    if "qualification" in data:
+        data["qualification"] = _clean_optional_str(data["qualification"])
+
+    staff_type_changed = teacher.staff_type != target_staff_type.value
+    if staff_type_changed and teacher.holiday_calendar_id is not None:
+        assigned_calendar = await db.get(HolidayCalendar, teacher.holiday_calendar_id)
+        if assigned_calendar is not None:
+            try:
+                ensure_calendar_compatible_with_staff_type(assigned_calendar, target_staff_type.value)
+            except HTTPException as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"{exc.detail} Reassign or unassign the employee's holiday calendar via "
+                        f"PUT /admin/teachers/{teacher_id}/holiday-calendar before changing staff_type."
+                    ),
+                ) from exc
+
+    pending_phone = None
+    update_phone = False
+    pending_email = None
+    update_email = False
+    pending_password_hash = None
+    pending_is_active = None
+    pending_roles: Optional[List[Role]] = None
 
     if teacher.user:
+        current_roles = list(teacher.user.roles or [])
+        preserved_admin_roles = [
+            r for r in current_roles
+            if r.role_name in (RoleNameEnum.ADMIN.value, RoleNameEnum.SUPER_ADMIN.value)
+        ]
+        was_placeholder_email = (teacher.user.email or "").lower().endswith(".invalid")
+        currently_non_login = was_placeholder_email or (
+            not teacher.user.is_active and not current_roles
+        )
+        enabling_login_from_non_login = bool(login_enabled_param is True and currently_non_login)
+
         if phone_number is not None and phone_number != teacher.user.phone_number:
-            if phone_number != "":
+            clean_phone = _clean_optional_str(phone_number)
+            if clean_phone:
                 dup = await db.execute(
-                    select(User).where(User.phone_number == phone_number, User.id != teacher.user.id)
+                    select(User).where(User.phone_number == clean_phone, User.id != teacher.user.id)
                 )
                 if dup.scalar_one_or_none():
                     raise HTTPException(status_code=400, detail="Phone number already registered")
-                teacher.user.phone_number = phone_number
-            else:
-                teacher.user.phone_number = None
+            pending_phone = clean_phone
+            update_phone = True
 
+        target_is_placeholder_email = was_placeholder_email
         if email is not None and email != teacher.user.email:
+            clean_email = str(email).strip()
+            if clean_email.lower().endswith(".invalid") and login_enabled_param is not False:
+                raise HTTPException(status_code=400, detail="Login-enabled employees cannot use a .invalid email.")
             dup = await db.execute(
-                select(User).where(User.email == email, User.id != teacher.user.id)
+                select(User).where(User.email == clean_email, User.id != teacher.user.id)
             )
             if dup.scalar_one_or_none():
                 raise HTTPException(status_code=400, detail="Email already registered")
-            teacher.user.email = email
+            pending_email = clean_email
+            update_email = True
+            target_is_placeholder_email = clean_email.lower().endswith(".invalid")
 
         if password is not None:
             plain_password = _decrypt_and_validate_password(password)
-            teacher.user.password_hash = hash_password(plain_password)
+            pending_password_hash = hash_password(plain_password)
+
+        # Determine portal-login capability after this update (distinct from SUSPENDED/LEFT deactivation)
+        if login_enabled_param is False:
+            if preserved_admin_roles:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Cannot convert an ADMIN/SUPER_ADMIN account into a non-login employee.",
+                )
+            if target_staff_type == StaffTypeEnum.TEACHING:
+                raise HTTPException(status_code=400, detail="TEACHING employees must have portal login enabled.")
+            target_has_portal_login = False
+            pending_is_active = False
+            if pending_password_hash is None:
+                pending_password_hash = hash_password(secrets.token_urlsafe(48))
+        elif login_enabled_param is True:
+            if target_is_placeholder_email or (currently_non_login and password is None):
+                raise HTTPException(
+                    status_code=400,
+                    detail="A valid non-.invalid email and password are required to enable portal login.",
+                )
+            target_has_portal_login = True
+            pending_is_active = new_status == TeacherStatusEnum.ACTIVE
+        else:
+            target_has_portal_login = not (target_is_placeholder_email or currently_non_login)
+            if new_status in (TeacherStatusEnum.LEFT, TeacherStatusEnum.SUSPENDED):
+                pending_is_active = False
+            elif new_status == TeacherStatusEnum.ACTIVE and "status" in payload.model_fields_set:
+                if target_has_portal_login:
+                    pending_is_active = True
+
+        # Validate & resolve role assignments atomically before applying mutations
+        if not target_has_portal_login:
+            if target_staff_type == StaffTypeEnum.TEACHING:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Cannot assign TEACHING classification without enabling portal login.",
+                )
+            if has_role_ids_param and role_ids_param:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Non-login employees cannot be assigned portal roles.",
+                )
+            if login_enabled_param is False or has_role_ids_param or staff_type_changed:
+                pending_roles = list(preserved_admin_roles)
+        elif staff_type_changed or enabling_login_from_non_login or (has_role_ids_param and role_ids_param is not None):
+            if (staff_type_changed or enabling_login_from_non_login) and (not has_role_ids_param or not role_ids_param):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Explicit role_ids are required when changing staff_type or enabling portal login for an employee.",
+                )
+            resolved_roles = await _resolve_employee_roles(
+                db,
+                current_user=current_user,
+                staff_type=target_staff_type,
+                login_enabled=True,
+                role_ids=role_ids_param,
+                for_existing_user=False,
+            )
+            pending_roles = preserved_admin_roles + [
+                r for r in resolved_roles if r.id not in {ar.id for ar in preserved_admin_roles}
+            ]
+    elif target_staff_type == StaffTypeEnum.TEACHING:
+        raise HTTPException(status_code=400, detail="TEACHING employees require a linked user account.")
 
     if "gender" in data and data["gender"] is not None:
         data["gender"] = data["gender"].value
-    if "status" in data and data["status"] is not None:
-        data["status"] = data["status"].value
 
-    for k, v in data.items():
-        setattr(teacher, k, v)
+    # Perform profile and role updates in a single atomic transaction
+    try:
+        if teacher.user:
+            if update_phone:
+                teacher.user.phone_number = pending_phone
+            if update_email:
+                teacher.user.email = pending_email
+            if pending_password_hash is not None:
+                teacher.user.password_hash = pending_password_hash
+            if pending_is_active is not None:
+                teacher.user.is_active = pending_is_active
+            if pending_roles is not None:
+                teacher.user.roles = pending_roles
 
-    await db.commit()
-    result = await db.execute(
-        select(Teacher).options(selectinload(Teacher.user)).where(Teacher.id == teacher_id)
-    )
-    teacher = result.scalar_one()
-    return _teacher_response(teacher, teacher.user)
+            # Keep linked Admin profile name/designation in sync when present
+            if teacher.user.admin_profile is not None:
+                if "first_name" in data and data["first_name"] is not None:
+                    teacher.user.admin_profile.first_name = data["first_name"]
+                if "last_name" in data and data["last_name"] is not None:
+                    teacher.user.admin_profile.last_name = data["last_name"]
+                if "designation" in data:
+                    teacher.user.admin_profile.designation = data["designation"]
+
+        for k, v in data.items():
+            setattr(teacher, k, v)
+
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        raise
+
+    loaded = await _fetch_teacher_with_user(db, teacher_id)
+    return _teacher_response(loaded, loaded.user)
 
 
 @router.put("/teachers/{teacher_id}", response_model=TeacherResponse, dependencies=[Depends(require_permission("teacher:write"))])
@@ -1482,23 +1971,26 @@ async def put_teacher(
     return await update_teacher(teacher_id, payload, db, current_user)
 
 @router.delete("/teachers/{teacher_id}", response_model=TeacherResponse, dependencies=[Depends(require_permission("teacher:write"))])
-async def deactivate_teacher(teacher_id: UUID, db: AsyncSession = Depends(get_async_db)):
-
+async def deactivate_teacher(
+    teacher_id: UUID,
+    db: AsyncSession = Depends(get_async_db),
+    current_user: User = Depends(get_current_user),
+):
     teacher_id = str(teacher_id)
-    result = await db.execute(
-        select(Teacher).options(selectinload(Teacher.user)).where(Teacher.id == teacher_id)
-    )
-    teacher = result.scalar_one_or_none()
+    teacher = await _fetch_teacher_with_user(db, teacher_id)
     if not teacher:
         raise HTTPException(status_code=404, detail="Teacher not found")
+
+    await _guard_admin_linked_employee_mutation(db, current_user, teacher.user, deactivating=True)
+
     teacher.status = TeacherStatusEnum.LEFT
     if not teacher.leaving_date:
         teacher.leaving_date = date.today()
     if teacher.user:
         teacher.user.is_active = False
     await db.commit()
-    await db.refresh(teacher)
-    return _teacher_response(teacher, teacher.user)
+    loaded = await _fetch_teacher_with_user(db, teacher_id)
+    return _teacher_response(loaded, loaded.user)
 
 # =============================================================================
 # Enrollments
@@ -1927,22 +2419,44 @@ async def delete_exam_schedule(schedule_id: int, db: AsyncSession = Depends(get_
 # Holiday management
 # =============================================================================
 
+def _validate_holiday_dates_for_session(
+    session: AcademicSession,
+    start_date: date,
+    end_date: date,
+) -> None:
+    if end_date < start_date:
+        raise HTTPException(status_code=400, detail="end_date cannot be before start_date")
+    if start_date < session.start_date or end_date > session.end_date:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Holiday dates must fall within academic session "
+                f"'{session.session_name}' ({session.start_date} to {session.end_date})."
+            ),
+        )
+
+
 @router.post("/holidays", response_model=HolidayResponse, status_code=201, dependencies=[Depends(require_permission("holiday:write"))])
 async def create_holiday(payload: HolidayCreate, db: AsyncSession = Depends(get_async_db)):
-    if not await db.get(AcademicSession, payload.academic_session_id):
+    session = await db.get(AcademicSession, payload.academic_session_id)
+    if not session:
         raise HTTPException(status_code=404, detail="Academic session not found")
     end_date = payload.end_date or payload.start_date
-    if end_date < payload.start_date:
-        raise HTTPException(status_code=400, detail="end_date cannot be before start_date")
+    _validate_holiday_dates_for_session(session, payload.start_date, end_date)
     dup = (await db.execute(
         select(Holiday).where(
             Holiday.academic_session_id == payload.academic_session_id,
             Holiday.title == payload.title,
             Holiday.start_date == payload.start_date,
+            Holiday.end_date == end_date,
+            Holiday.applicable_to == payload.applicable_to.value,
         )
     )).scalar_one_or_none()
     if dup:
-        raise HTTPException(status_code=400, detail="A holiday with this title and date already exists")
+        raise HTTPException(
+            status_code=400,
+            detail="A holiday with this title, dates, and applicability target already exists",
+        )
     holiday = Holiday(
         academic_session_id=payload.academic_session_id,
         title=payload.title,
@@ -1982,18 +2496,25 @@ async def update_holiday(holiday_id: int, payload: HolidayUpdate, db: AsyncSessi
         if k == "applicable_to" and v is not None:
             v = v.value if hasattr(v, "value") else str(v)
         setattr(holiday, k, v)
-    if holiday.end_date < holiday.start_date:
-        raise HTTPException(status_code=400, detail="end_date cannot be before start_date")
+    session = await db.get(AcademicSession, holiday.academic_session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Academic session not found")
+    _validate_holiday_dates_for_session(session, holiday.start_date, holiday.end_date)
     dup = (await db.execute(
         select(Holiday).where(
             Holiday.academic_session_id == holiday.academic_session_id,
             Holiday.title == holiday.title,
             Holiday.start_date == holiday.start_date,
+            Holiday.end_date == holiday.end_date,
+            Holiday.applicable_to == holiday.applicable_to,
             Holiday.id != holiday_id,
         )
     )).scalar_one_or_none()
     if dup:
-        raise HTTPException(status_code=400, detail="A holiday with this title and date already exists")
+        raise HTTPException(
+            status_code=400,
+            detail="A holiday with this title, dates, and applicability target already exists",
+        )
     await db.commit()
     await db.refresh(holiday)
     return holiday
@@ -2139,41 +2660,89 @@ async def delete_fee_structure(structure_id: int, db: AsyncSession = Depends(get
     await db.commit()
     return {"status": "success", "message": "Fee structure deleted"}
 
-@router.post("/teacher-attendance", response_model=TeacherAttendanceResponse, status_code=201, dependencies=[Depends(require_permission("teacher:write"))])
+def _build_teacher_attendance_query(
+    *,
+    teacher_id: Optional[UUID] = None,
+    employee_id: Optional[UUID] = None,
+    staff_type: Optional[StaffTypeEnum] = None,
+    designation: Optional[str] = None,
+    status: Optional[str] = None,
+    employee_status: Optional[str] = None,
+    start_date: Optional[date] = None,
+    end_date: Optional[date] = None,
+):
+    if teacher_id and employee_id and str(teacher_id) != str(employee_id):
+        raise HTTPException(
+            status_code=400,
+            detail="teacher_id and employee_id must match when both are provided.",
+        )
+    if start_date and end_date and end_date < start_date:
+        raise HTTPException(status_code=400, detail="end_date cannot be before start_date")
+
+    target_emp_id = employee_id or teacher_id
+    query = (
+        select(TeacherAttendanceLog, Teacher)
+        .join(Teacher, Teacher.id == TeacherAttendanceLog.teacher_id)
+        .where(
+            TeacherAttendanceLog.attendance_date >= Teacher.joining_date,
+            or_(
+                Teacher.leaving_date.is_(None),
+                TeacherAttendanceLog.attendance_date <= Teacher.leaving_date,
+            ),
+        )
+    )
+    if target_emp_id:
+        query = query.where(TeacherAttendanceLog.teacher_id == str(target_emp_id))
+    if staff_type is not None:
+        query = query.where(Teacher.staff_type == staff_type.value)
+    if designation and designation.strip():
+        query = query.where(Teacher.designation.ilike(f"%{designation.strip()}%"))
+    if status:
+        norm_att = status.strip().upper()
+        try:
+            att_state = TeacherAttendanceStateEnum(norm_att)
+        except ValueError:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Invalid attendance status '{status}'.",
+            )
+        query = query.where(TeacherAttendanceLog.status == att_state.value)
+    if employee_status:
+        norm_emp = employee_status.strip().upper()
+        if norm_emp == "INACTIVE":
+            query = query.where(Teacher.status != TeacherStatusEnum.ACTIVE)
+        else:
+            try:
+                emp_state = TeacherStatusEnum(norm_emp)
+            except ValueError:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Invalid employee_status '{employee_status}'.",
+                )
+            query = query.where(Teacher.status == emp_state)
+    if start_date:
+        query = query.where(TeacherAttendanceLog.attendance_date >= start_date)
+    if end_date:
+        query = query.where(TeacherAttendanceLog.attendance_date <= end_date)
+    return query
+
+
+@router.post("/teacher-attendance", response_model=TeacherAttendanceResponse, status_code=201, dependencies=[Depends(require_permission("teacher_attendance:write"))])
 async def create_or_upsert_teacher_attendance(
     payload: TeacherAttendanceCreate,
     db: AsyncSession = Depends(get_async_db),
 ):
-    teacher_holiday = (
-        await db.execute(
-            select(Holiday).where(
-                Holiday.start_date <= payload.attendance_date,
-                Holiday.end_date >= payload.attendance_date,
-                Holiday.applicable_to.in_([HolidayTargetEnum.TEACHER.value, HolidayTargetEnum.ALL.value]),
-            )
-        )
-    ).scalars().first()
-    if teacher_holiday:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Cannot submit teacher attendance. {payload.attendance_date} is a holiday ({teacher_holiday.title}).",
-        )
-
     teacher = await db.get(Teacher, payload.teacher_id)
     if not teacher:
-        raise HTTPException(status_code=404, detail="Teacher not found")
+        raise HTTPException(status_code=404, detail="Employee not found")
 
-    if teacher.status == TeacherStatusEnum.LEFT:
+    validate_employee_for_attendance(teacher, payload.attendance_date)
+
+    blocking_holiday = await get_blocking_holiday(db, payload.attendance_date, teacher.staff_type)
+    if blocking_holiday:
         raise HTTPException(
             status_code=400,
-            detail=f"Teacher {teacher.first_name} {teacher.last_name} has status LEFT and cannot have attendance marked.",
-        )
-    if payload.attendance_date < teacher.joining_date or (
-        teacher.leaving_date and payload.attendance_date > teacher.leaving_date
-    ):
-        raise HTTPException(
-            status_code=400,
-            detail="Attendance date must be within the teacher's appointment period (joining_date to leaving_date).",
+            detail=f"Cannot submit employee attendance. {payload.attendance_date} is a holiday ({blocking_holiday.title}).",
         )
 
     existing = await db.execute(
@@ -2195,55 +2764,83 @@ async def create_or_upsert_teacher_attendance(
         )
         db.add(log)
 
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Duplicate attendance entry for employee and date.",
+        )
     await db.refresh(log)
-    return log
+    return serialize_attendance_log(log, teacher)
 
-@router.post("/teacher-attendance/bulk", status_code=201, dependencies=[Depends(require_permission("teacher:write"))])
+
+@router.post("/teacher-attendance/bulk", status_code=201, dependencies=[Depends(require_permission("teacher_attendance:write"))])
 async def bulk_submit_teacher_attendance(
     payload: DailyTeacherAttendanceBulkSubmit,
     db: AsyncSession = Depends(get_async_db),
 ):
-    teacher_holiday = (
-        await db.execute(
-            select(Holiday).where(
-                Holiday.start_date <= payload.attendance_date,
-                Holiday.end_date >= payload.attendance_date,
-                Holiday.applicable_to.in_([HolidayTargetEnum.TEACHER.value, HolidayTargetEnum.ALL.value]),
-            )
-        )
-    ).scalars().first()
-    if teacher_holiday:
+    record_ids = [rec.teacher_id for rec in payload.records]
+    if len(set(record_ids)) != len(record_ids):
         raise HTTPException(
             status_code=400,
-            detail=f"Cannot submit teacher attendance. {payload.attendance_date} is a holiday ({teacher_holiday.title}).",
+            detail="Duplicate employee IDs are not allowed in the same bulk attendance payload.",
         )
 
+    teachers = (
+        await db.execute(select(Teacher).where(Teacher.id.in_(record_ids)))
+    ).scalars().all()
+    teachers_by_id = {str(t.id): t for t in teachers}
+
+    date_holidays = (
+        await db.execute(
+            select(Holiday)
+            .where(
+                Holiday.start_date <= payload.attendance_date,
+                Holiday.end_date >= payload.attendance_date,
+                Holiday.applicable_to.in_(
+                    [HolidayTargetEnum.TEACHER.value, HolidayTargetEnum.ALL.value]
+                ),
+            )
+            .order_by(Holiday.id.asc())
+        )
+    ).scalars().all()
+
+    # Validate every record completely before applying any ORM writes (no partial writes)
     for rec in payload.records:
-        teacher = await db.get(Teacher, rec.teacher_id)
+        teacher = teachers_by_id.get(rec.teacher_id)
         if not teacher:
-            raise HTTPException(status_code=404, detail=f"Teacher {rec.teacher_id} not found")
+            raise HTTPException(status_code=404, detail=f"Employee {rec.teacher_id} not found")
+        validate_employee_for_attendance(teacher, payload.attendance_date)
 
-        if teacher.status == TeacherStatusEnum.LEFT:
+        applicable_targets = set(applicable_holiday_targets_for_staff(teacher.staff_type))
+        blocking = next(
+            (h for h in date_holidays if h.applicable_to in applicable_targets),
+            None,
+        )
+        if blocking:
+            emp_name = format_full_name(teacher.first_name, teacher.last_name)
             raise HTTPException(
                 status_code=400,
-                detail=f"Teacher {teacher.first_name} {teacher.last_name} has status LEFT and cannot have attendance marked.",
-            )
-        if payload.attendance_date < teacher.joining_date or (
-            teacher.leaving_date and payload.attendance_date > teacher.leaving_date
-        ):
-            raise HTTPException(
-                status_code=400,
-                detail=f"Attendance date for {teacher.first_name} {teacher.last_name} must be within their appointment period (joining_date to leaving_date).",
+                detail=(
+                    f"Cannot submit attendance for {emp_name} ({teacher.staff_type}). "
+                    f"{payload.attendance_date} is a holiday ({blocking.title})."
+                ),
             )
 
-        existing = await db.execute(
+    existing_logs = (
+        await db.execute(
             select(TeacherAttendanceLog).where(
-                TeacherAttendanceLog.teacher_id == rec.teacher_id,
+                TeacherAttendanceLog.teacher_id.in_(record_ids),
                 TeacherAttendanceLog.attendance_date == payload.attendance_date,
             )
         )
-        log = existing.scalar_one_or_none()
+    ).scalars().all()
+    existing_by_tid = {str(log.teacher_id): log for log in existing_logs}
+
+    for rec in payload.records:
+        log = existing_by_tid.get(rec.teacher_id)
         if log:
             log.status = rec.status.value
             log.remarks = rec.remarks
@@ -2256,46 +2853,78 @@ async def bulk_submit_teacher_attendance(
                     remarks=rec.remarks,
                 )
             )
-    await db.commit()
+
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Duplicate attendance conflict occurred during bulk submission.",
+        )
     return {"status": "success", "count": len(payload.records)}
 
-@router.get("/teacher-attendance", response_model=List[TeacherAttendanceResponse], dependencies=[Depends(require_permission("teacher:read"))])
+
+@router.get("/teacher-attendance", response_model=List[TeacherAttendanceResponse], dependencies=[Depends(require_permission("teacher_attendance:read"))])
 async def list_teacher_attendance(
     teacher_id: Optional[UUID] = None,
+    employee_id: Optional[UUID] = None,
+    staff_type: Optional[StaffTypeEnum] = None,
+    designation: Optional[str] = None,
     status: Optional[str] = None,
+    employee_status: Optional[str] = None,
     start_date: Optional[date] = None,
     end_date: Optional[date] = None,
     db: AsyncSession = Depends(get_async_db),
 ):
-    query = (
-        select(TeacherAttendanceLog)
-        .join(Teacher, Teacher.id == TeacherAttendanceLog.teacher_id)
-        .where(
-            TeacherAttendanceLog.attendance_date >= Teacher.joining_date,
-            or_(
-                Teacher.leaving_date.is_(None),
-                TeacherAttendanceLog.attendance_date <= Teacher.leaving_date,
-            ),
-        )
+    query = _build_teacher_attendance_query(
+        teacher_id=teacher_id,
+        employee_id=employee_id,
+        staff_type=staff_type,
+        designation=designation,
+        status=status,
+        employee_status=employee_status,
+        start_date=start_date,
+        end_date=end_date,
     )
-    if teacher_id:
-        query = query.where(TeacherAttendanceLog.teacher_id == str(teacher_id))
-    if status:
-        norm = status.strip().upper()
-        if norm == "INACTIVE":
-            query = query.where(Teacher.status != TeacherStatusEnum.ACTIVE)
-        else:
-            query = query.where(Teacher.status == TeacherStatusEnum(norm))
-    if start_date:
-        query = query.where(TeacherAttendanceLog.attendance_date >= start_date)
-    if end_date:
-        query = query.where(TeacherAttendanceLog.attendance_date <= end_date)
-
-    result = await db.execute(query.order_by(TeacherAttendanceLog.attendance_date.desc()))
-    return result.scalars().all()
+    rows = (
+        await db.execute(
+            query.order_by(
+                TeacherAttendanceLog.attendance_date.desc(),
+                TeacherAttendanceLog.id.desc(),
+            )
+        )
+    ).all()
+    return [serialize_attendance_log(log, teacher) for log, teacher in rows]
 
 
-@router.put("/teacher-attendance/{attendance_id}", response_model=TeacherAttendanceResponse, dependencies=[Depends(require_permission("teacher:write"))])
+@router.get("/teacher-attendance/summary", response_model=TeacherAttendanceSummaryResponse, dependencies=[Depends(require_permission("teacher_attendance:read"))])
+async def get_teacher_attendance_summary(
+    teacher_id: Optional[UUID] = None,
+    employee_id: Optional[UUID] = None,
+    staff_type: Optional[StaffTypeEnum] = None,
+    designation: Optional[str] = None,
+    status: Optional[str] = None,
+    employee_status: Optional[str] = None,
+    start_date: Optional[date] = None,
+    end_date: Optional[date] = None,
+    db: AsyncSession = Depends(get_async_db),
+):
+    query = _build_teacher_attendance_query(
+        teacher_id=teacher_id,
+        employee_id=employee_id,
+        staff_type=staff_type,
+        designation=designation,
+        status=status,
+        employee_status=employee_status,
+        start_date=start_date,
+        end_date=end_date,
+    )
+    rows = (await db.execute(query.order_by(Teacher.first_name.asc()))).all()
+    return build_admin_attendance_summary(rows)
+
+
+@router.put("/teacher-attendance/{attendance_id}", response_model=TeacherAttendanceResponse, dependencies=[Depends(require_permission("teacher_attendance:write"))])
 async def update_teacher_attendance(
     attendance_id: int,
     payload: TeacherAttendanceUpdate,
@@ -2304,6 +2933,19 @@ async def update_teacher_attendance(
     log = await db.get(TeacherAttendanceLog, attendance_id)
     if not log:
         raise HTTPException(status_code=404, detail="Attendance record not found")
+
+    teacher = await db.get(Teacher, str(log.teacher_id))
+    if not teacher:
+        raise HTTPException(status_code=404, detail="Employee not found for attendance record")
+
+    validate_employee_for_attendance(teacher, log.attendance_date)
+
+    blocking_holiday = await get_blocking_holiday(db, log.attendance_date, teacher.staff_type)
+    if blocking_holiday:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Cannot modify employee attendance. {log.attendance_date} is a holiday ({blocking_holiday.title}).",
+        )
 
     data = payload.model_dump(exclude_unset=True)
     if "status" in data and data["status"] is not None:
@@ -2314,10 +2956,10 @@ async def update_teacher_attendance(
 
     await db.commit()
     await db.refresh(log)
-    return log
+    return serialize_attendance_log(log, teacher)
 
 
-@router.delete("/teacher-attendance/{attendance_id}", status_code=204, dependencies=[Depends(require_permission("teacher:write"))])
+@router.delete("/teacher-attendance/{attendance_id}", status_code=204, dependencies=[Depends(require_permission("teacher_attendance:write"))])
 async def delete_teacher_attendance(
     attendance_id: int,
     db: AsyncSession = Depends(get_async_db),
@@ -2634,7 +3276,7 @@ async def _collector_name(db: AsyncSession, collector: User | None) -> str | Non
     for model_cls in (Admin, Teacher, Student):
         row = await db.get(model_cls, collector.id)
         if row and getattr(row, "first_name", None):
-            return f"{row.first_name} {row.last_name}".strip()
+            return format_full_name(row.first_name, row.last_name)
     return collector.email or str(collector.id)
 
 
@@ -2761,9 +3403,27 @@ class RunPayrollRequest(BaseModel):
 
 
 @router.post("/payroll/run", status_code=200, dependencies=[Depends(require_permission("payroll:write"))])
-async def run_payroll(payload: RunPayrollRequest, db: AsyncSession = Depends(get_async_db)):
+async def run_payroll(
+    payload: RunPayrollRequest,
+    db: AsyncSession = Depends(get_async_db),
+    current_user: User = Depends(get_current_user),
+):
     try:
-        return await PayrollEngineService.process_monthly_payroll(db, payload.year, payload.month)
+        return await PayrollEngineService.process_monthly_payroll(
+            db,
+            payload.year,
+            payload.month,
+            actor_user_id=str(current_user.id),
+        )
+    except HTTPException:
+        await db.rollback()
+        raise
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Payroll period already exists due to a concurrent run.",
+        )
     except Exception as e:
         await db.rollback()
         print(f"[ERROR] run_payroll: {e!r}")
@@ -2771,97 +3431,179 @@ async def run_payroll(payload: RunPayrollRequest, db: AsyncSession = Depends(get
 
 
 @router.get("/payroll/summary", response_model=List[TeacherSalaryStatusResponse], dependencies=[Depends(require_permission("payroll:read"))])
-async def payroll_summary(db: AsyncSession = Depends(get_async_db)):
-    teachers = (await db.execute(select(Teacher).where(Teacher.status == "ACTIVE"))).scalars().all()
-    return [
-        TeacherSalaryStatusResponse(
-            teacher_id=str(t.id),
-            teacher_name=f"{t.first_name} {t.last_name}",
-            employee_code=t.employee_code,
-            base_salary=float(t.base_salary),
-            unpaid_salary_balance=float(t.unpaid_salary_balance or 0),
+async def payroll_summary(
+    staff_type: Optional[StaffTypeEnum] = None,
+    designation: Optional[str] = None,
+    employee_id: Optional[UUID] = None,
+    status: Optional[TeacherStatusEnum] = None,
+    db: AsyncSession = Depends(get_async_db),
+):
+    query = select(Teacher).options(selectinload(Teacher.user))
+    if staff_type is not None:
+        query = query.where(Teacher.staff_type == staff_type.value)
+    if designation and designation.strip():
+        query = query.where(Teacher.designation.ilike(f"%{designation.strip()}%"))
+    if employee_id is not None:
+        query = query.where(Teacher.id == str(employee_id))
+    if status is not None:
+        query = query.where(Teacher.status == status)
+
+    teachers = list(
+        (await db.execute(query.order_by(Teacher.employee_code.asc()))).scalars().all()
+    )
+    if not teachers:
+        return []
+
+    tids = [str(t.id) for t in teachers]
+    history_rows = (
+        await db.execute(
+            select(SalaryHistory)
+            .where(SalaryHistory.teacher_id.in_(tids))
+            .order_by(SalaryHistory.pay_period_end.desc(), SalaryHistory.id.desc())
         )
-        for t in teachers
-    ]
+    ).scalars().all()
+
+    latest_by_tid: dict[str, SalaryHistory] = {}
+    outstanding_count_by_tid: dict[str, int] = {}
+    for sh in history_rows:
+        tid_str = str(sh.teacher_id)
+        if tid_str not in latest_by_tid:
+            latest_by_tid[tid_str] = sh
+        outstanding = _dec_q(sh.net_salary) - _dec_q(sh.paid_amount) - _dec_q(sh.adjusted_amount)
+        if outstanding > 0:
+            outstanding_count_by_tid[tid_str] = outstanding_count_by_tid.get(tid_str, 0) + 1
+
+    results: list[TeacherSalaryStatusResponse] = []
+    for t in teachers:
+        tid_str = str(t.id)
+        latest = latest_by_tid.get(tid_str)
+        emp_status = t.status.value if hasattr(t.status, "value") else str(t.status)
+        login_enabled = bool(
+            t.user is not None
+            and t.user.is_active
+            and not (t.user.email or "").endswith(".invalid")
+        )
+        results.append(
+            TeacherSalaryStatusResponse(
+                teacher_id=tid_str,
+                teacher_name=format_full_name(t.first_name, t.last_name),
+                employee_code=t.employee_code,
+                staff_type=t.staff_type,
+                designation=t.designation,
+                status=emp_status,
+                login_enabled=login_enabled,
+                base_salary=float(_dec_q(t.base_salary)),
+                unpaid_salary_balance=float(_dec_q(t.unpaid_salary_balance)),
+                latest_pay_period_end=latest.pay_period_end if latest else None,
+                latest_payout_status=latest.payout_status if latest else None,
+                outstanding_periods_count=outstanding_count_by_tid.get(tid_str, 0),
+            )
+        )
+    return results
 
 
 @router.post("/payroll/payout", response_model=SalaryLedgerEntryResponse, status_code=201, dependencies=[Depends(require_permission("payroll:write"))])
-async def record_payout(payload: SalaryPayoutRequest, db: AsyncSession = Depends(get_async_db)):
-    if teacher.status == TeacherStatusEnum.LEFT:
-        raise HTTPException(status_code=400, detail="Cannot process active payroll operations for a teacher with status LEFT")
-    teacher = await db.get(Teacher, payload.teacher_id)
-    if not teacher:
-        raise HTTPException(status_code=404, detail="Teacher not found")
-    entry = TeacherSalaryLedger(
-        teacher_id=payload.teacher_id,
-        transaction_type=SalaryTransactionTypeEnum.PAYOUT.value,
-        amount=-payload.amount,
-        transaction_date=payload.transaction_date,
-        description=payload.description or "Salary payout",
-    )
-    teacher.unpaid_salary_balance = max(
-        0.0, float(teacher.unpaid_salary_balance or 0) - payload.amount
-    )
-    db.add(entry)
-    await db.commit()
-    await db.refresh(entry)
-    return entry
+async def record_payout(
+    payload: SalaryPayoutRequest,
+    db: AsyncSession = Depends(get_async_db),
+    current_user: User = Depends(get_current_user),
+):
+    try:
+        return await PayrollEngineService.record_payout(
+            db,
+            teacher_id=payload.teacher_id,
+            amount=payload.amount,
+            transaction_date=payload.transaction_date,
+            description=payload.description,
+            actor_user_id=str(current_user.id),
+        )
+    except HTTPException:
+        await db.rollback()
+        raise
 
 
 @router.post("/payroll/adjustment", response_model=SalaryLedgerEntryResponse, status_code=201, dependencies=[Depends(require_permission("payroll:write"))])
-async def record_salary_adjustment(payload: SalaryAdjustmentRequest, db: AsyncSession = Depends(get_async_db)):
-    teacher = await db.get(Teacher, payload.teacher_id)
-    if not teacher:
-        raise HTTPException(status_code=404, detail="Teacher not found")
-    if payload.transaction_type == SalaryTransactionTypeEnum.PAYOUT:
-        raise HTTPException(status_code=400, detail="Use payout endpoint for payouts")
-    is_credit = payload.transaction_type in (SalaryTransactionTypeEnum.CREDIT_BASE, SalaryTransactionTypeEnum.BONUS)
-    signed = payload.amount if is_credit else -payload.amount
-    entry = TeacherSalaryLedger(
-        teacher_id=payload.teacher_id,
-        transaction_type=payload.transaction_type.value,
-        amount=signed,
-        transaction_date=payload.transaction_date,
-        description=payload.description,
-    )
-    teacher.unpaid_salary_balance = max(
-        0.0, float(teacher.unpaid_salary_balance or 0) + signed
-    )
-    db.add(entry)
-    await db.commit()
-    await db.refresh(entry)
-    return entry
+async def record_salary_adjustment(
+    payload: SalaryAdjustmentRequest,
+    db: AsyncSession = Depends(get_async_db),
+    current_user: User = Depends(get_current_user),
+):
+    try:
+        return await PayrollEngineService.record_adjustment(
+            db,
+            teacher_id=payload.teacher_id,
+            transaction_type=payload.transaction_type,
+            amount=payload.amount,
+            transaction_date=payload.transaction_date,
+            description=payload.description,
+            actor_user_id=str(current_user.id),
+        )
+    except HTTPException:
+        await db.rollback()
+        raise
 
 
 @router.get("/payroll/history/{teacher_id}", response_model=List[SalaryHistoryResponse], dependencies=[Depends(require_permission("payroll:read"))])
-async def payroll_history(teacher_id: UUID, db: AsyncSession = Depends(get_async_db)):
+async def payroll_history(
+    teacher_id: UUID,
+    payout_status: Optional[SalaryPayoutStatusEnum] = None,
+    start_date: Optional[date] = None,
+    end_date: Optional[date] = None,
+    db: AsyncSession = Depends(get_async_db),
+):
     tid = str(teacher_id)
     teacher = await db.get(Teacher, tid)
     if not teacher:
-        raise HTTPException(status_code=404, detail="Teacher not found")
+        raise HTTPException(status_code=404, detail="Employee not found")
     join_floor = teacher.joining_date.replace(day=1)
     query = select(SalaryHistory).where(
         SalaryHistory.teacher_id == tid,
         SalaryHistory.pay_period_end >= join_floor,
     )
     if teacher.leaving_date:
-        query = query.where(SalaryHistory.pay_period_end <= teacher.leaving_date)
-    return (await db.execute(query.order_by(SalaryHistory.pay_period_end.desc()))).scalars().all()
+        # Use leaving month's end date so final-month mid-month LEFT settlement stays visible.
+        leave_ceiling = date(
+            teacher.leaving_date.year,
+            teacher.leaving_date.month,
+            calendar.monthrange(teacher.leaving_date.year, teacher.leaving_date.month)[1],
+        )
+        query = query.where(SalaryHistory.pay_period_end <= leave_ceiling)
+    if payout_status is not None:
+        query = query.where(SalaryHistory.payout_status == payout_status.value)
+    if start_date is not None:
+        query = query.where(SalaryHistory.pay_period_end >= start_date)
+    if end_date is not None:
+        query = query.where(SalaryHistory.pay_period_end <= end_date)
+    return (await db.execute(query.order_by(SalaryHistory.pay_period_end.desc(), SalaryHistory.id.desc()))).scalars().all()
 
 
 @router.get("/payroll/ledger/{teacher_id}", response_model=List[SalaryLedgerEntryResponse], dependencies=[Depends(require_permission("payroll:read"))])
-async def salary_ledger(teacher_id: UUID, db: AsyncSession = Depends(get_async_db)):
+async def salary_ledger(
+    teacher_id: UUID,
+    transaction_type: Optional[SalaryTransactionTypeEnum] = None,
+    source: Optional[SalaryLedgerSourceEnum] = None,
+    start_date: Optional[date] = None,
+    end_date: Optional[date] = None,
+    db: AsyncSession = Depends(get_async_db),
+):
     tid = str(teacher_id)
     teacher = await db.get(Teacher, tid)
     if not teacher:
-        raise HTTPException(status_code=404, detail="Teacher not found")
+        raise HTTPException(status_code=404, detail="Employee not found")
+    join_floor = teacher.joining_date.replace(day=1)
     query = select(TeacherSalaryLedger).where(
         TeacherSalaryLedger.teacher_id == tid,
-        TeacherSalaryLedger.transaction_date >= teacher.joining_date,
+        TeacherSalaryLedger.transaction_date >= join_floor,
     )
-    if teacher.leaving_date:
-        query = query.where(TeacherSalaryLedger.transaction_date <= teacher.leaving_date)
-    return (await db.execute(query.order_by(TeacherSalaryLedger.transaction_date.desc()))).scalars().all()
+    if transaction_type is not None:
+        query = query.where(TeacherSalaryLedger.transaction_type == transaction_type.value)
+    if source is not None:
+        query = query.where(TeacherSalaryLedger.source == source.value)
+    if start_date is not None:
+        query = query.where(TeacherSalaryLedger.transaction_date >= start_date)
+    if end_date is not None:
+        query = query.where(TeacherSalaryLedger.transaction_date <= end_date)
+    return (await db.execute(query.order_by(TeacherSalaryLedger.transaction_date.desc(), TeacherSalaryLedger.id.desc()))).scalars().all()
 
 @router.put("/payroll/ledger/{entry_id}", response_model=SalaryLedgerEntryResponse, dependencies=[Depends(require_permission("payroll:write"))])
 async def update_salary_ledger_entry(entry_id: int, payload: SalaryLedgerUpdate, db: AsyncSession = Depends(get_async_db)):
@@ -2871,7 +3613,13 @@ async def update_salary_ledger_entry(entry_id: int, payload: SalaryLedgerUpdate,
     desynchronize `teachers.unpaid_salary_balance` and break the payroll audit
     trail. Only transaction_date and description can be corrected.
     """
-    entry = await db.get(TeacherSalaryLedger, entry_id)
+    entry = (
+        await db.execute(
+            select(TeacherSalaryLedger)
+            .where(TeacherSalaryLedger.id == entry_id)
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
     if not entry:
         raise HTTPException(status_code=404, detail="Salary ledger entry not found")
     for k, v in payload.model_dump(exclude_unset=True).items():
@@ -2884,13 +3632,30 @@ async def update_salary_ledger_entry(entry_id: int, payload: SalaryLedgerUpdate,
 
 @router.put("/payroll/history/{entry_id}", response_model=SalaryHistoryResponse, dependencies=[Depends(require_permission("payroll:write"))])
 async def update_salary_history(entry_id: int, payload: SalaryHistoryUpdate, db: AsyncSession = Depends(get_async_db)):
-    """Adjust the payout_status of a payroll run history row (e.g. mark a
-    generated run as PENDING before it is disbursed)."""
-    entry = await db.get(SalaryHistory, entry_id)
+    """Synchronize/verify SalaryHistory payout_status against settlement invariants.
+
+    Manual status overrides that contradict settled `paid_amount + adjusted_amount`
+    vs `net_salary` are rejected to preserve accounting integrity.
+    """
+    entry = (
+        await db.execute(
+            select(SalaryHistory).where(SalaryHistory.id == entry_id).with_for_update()
+        )
+    ).scalar_one_or_none()
     if not entry:
         raise HTTPException(status_code=404, detail="Salary history entry not found")
-    if payload.payout_status is not None:
-        entry.payout_status = payload.payout_status
+    expected_status = compute_payout_status(
+        entry.net_salary, entry.paid_amount, entry.adjusted_amount
+    )
+    if payload.payout_status is not None and payload.payout_status != expected_status:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Cannot override payout_status to '{payload.payout_status}'; settled amounts "
+                f"require status '{expected_status}'."
+            ),
+        )
+    entry.payout_status = expected_status
     await db.commit()
     await db.refresh(entry)
     return entry
@@ -3120,14 +3885,14 @@ async def assign_class_to_teacher(
     class_section_id: int = Form(...),
     db: AsyncSession = Depends(get_async_db),
 ):
-    teacher = await db.get(Teacher, teacher_id)
+    teacher_id_str = str(teacher_id)
+    teacher = await db.get(Teacher, teacher_id_str)
     if not teacher:
         raise HTTPException(status_code=404, detail="Teacher not found")
     if teacher.status == TeacherStatusEnum.LEFT:
         raise HTTPException(status_code=400, detail="Cannot assign classes or subjects to a teacher with status LEFT")
-    teacher_id = str(teacher_id)
-    if not await db.get(Teacher, teacher_id):
-        raise HTTPException(status_code=404, detail="Teacher not found")
+    if teacher.staff_type != StaffTypeEnum.TEACHING.value:
+        raise HTTPException(status_code=400, detail="Only TEACHING employees can be assigned to a class section")
     if not await db.get(ClassSection, class_section_id):
         raise HTTPException(status_code=404, detail="Class section not found")
     existing = (await db.execute(
@@ -3140,7 +3905,7 @@ async def assign_class_to_teacher(
             detail="Class section already has a primary class teacher assigned. "
                    "A class section accepts a single primary teacher.",
         )
-    assignment = TeacherClassAssignment(teacher_id=teacher_id, class_section_id=class_section_id)
+    assignment = TeacherClassAssignment(teacher_id=teacher_id_str, class_section_id=class_section_id)
     db.add(assignment)
     await db.commit()
     return {"status": "success", "message": "Teacher assigned to class section"}
@@ -3152,25 +3917,25 @@ async def assign_subject_to_teacher(
     class_subject_id: int = Form(...),
     db: AsyncSession = Depends(get_async_db),
 ):
-    teacher = await db.get(Teacher, teacher_id)
+    teacher_id_str = str(teacher_id)
+    teacher = await db.get(Teacher, teacher_id_str)
     if not teacher:
         raise HTTPException(status_code=404, detail="Teacher not found")
     if teacher.status == TeacherStatusEnum.LEFT:
         raise HTTPException(status_code=400, detail="Cannot assign classes or subjects to a teacher with status LEFT")
-    teacher_id = str(teacher_id)
-    if not await db.get(Teacher, teacher_id):
-        raise HTTPException(status_code=404, detail="Teacher not found")
+    if teacher.staff_type != StaffTypeEnum.TEACHING.value:
+        raise HTTPException(status_code=400, detail="Only TEACHING employees can be assigned to subjects")
     if not await db.get(ClassSubject, class_subject_id):
         raise HTTPException(status_code=404, detail="Class subject not found")
     existing = (await db.execute(
         select(TeacherSubjectAssignment).where(
-            TeacherSubjectAssignment.teacher_id == teacher_id,
+            TeacherSubjectAssignment.teacher_id == teacher_id_str,
             TeacherSubjectAssignment.class_subject_id == class_subject_id,
         )
     )).scalar_one_or_none()
     if existing:
         raise HTTPException(status_code=400, detail="Subject assignment already exists for this teacher")
-    assignment = TeacherSubjectAssignment(teacher_id=teacher_id, class_subject_id=class_subject_id)
+    assignment = TeacherSubjectAssignment(teacher_id=teacher_id_str, class_subject_id=class_subject_id)
     db.add(assignment)
     try:
         await db.commit()
@@ -3244,7 +4009,7 @@ async def get_teacher_assignments(teacher_id: UUID, db: AsyncSession = Depends(g
 
     return {
         "teacher_id": tid,
-        "teacher_name": f"{teacher.first_name} {teacher.last_name}".strip(),
+        "teacher_name": format_full_name(teacher.first_name, teacher.last_name),
         "employee_code": teacher.employee_code,
         "status": teacher.status.value if hasattr(teacher.status, "value") else teacher.status,
         "class_sections": [
@@ -3313,7 +4078,7 @@ async def get_teachers_for_class_section(class_section_id: int, db: AsyncSession
                 "assignment_id": tca.id,
                 "teacher_id": str(t.id),
                 "employee_code": t.employee_code,
-                "teacher_name": f"{t.first_name} {t.last_name}".strip(),
+                "teacher_name": format_full_name(t.first_name, t.last_name),
                 "status": t.status.value if hasattr(t.status, "value") else t.status,
                 "is_primary_class_teacher": tca.is_primary_class_teacher,
             }
@@ -3327,7 +4092,7 @@ async def get_teachers_for_class_section(class_section_id: int, db: AsyncSession
                 "subject_name": subj.subject_name,
                 "teacher_id": str(t.id),
                 "employee_code": t.employee_code,
-                "teacher_name": f"{t.first_name} {t.last_name}".strip(),
+                "teacher_name": format_full_name(t.first_name, t.last_name),
                 "status": t.status.value if hasattr(t.status, "value") else t.status,
             }
             for tsa, t, csub, subj in subject_rows
@@ -3363,7 +4128,7 @@ async def get_teachers_for_class_subject(class_subject_id: int, db: AsyncSession
                 "assignment_id": tsa.id,
                 "teacher_id": str(t.id),
                 "employee_code": t.employee_code,
-                "teacher_name": f"{t.first_name} {t.last_name}".strip(),
+                "teacher_name": format_full_name(t.first_name, t.last_name),
                 "status": t.status.value if hasattr(t.status, "value") else t.status,
             }
             for tsa, t in rows

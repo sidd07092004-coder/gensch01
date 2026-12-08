@@ -34,32 +34,52 @@
 \set ON_ERROR_STOP on
 \set QUIET off
 
-\echo '=== [1/7] Dedupe holidays (only if duplicates exist; keep lowest id) ==='
+\echo '=== [1/7] Dedupe holidays (only if Phase 5A+ uniqueness model is NOT active) ==='
 BEGIN;
 
 DO $$
 DECLARE
     removed BIGINT;
+    has_phase5a_uq BOOLEAN;
 BEGIN
-    DELETE FROM holidays a
-    USING holidays b
-    WHERE a.id > b.id
-      AND a.academic_session_id = b.academic_session_id
-      AND a.title = b.title
-      AND a.start_date = b.start_date;
-    GET DIAGNOSTICS removed = ROW_COUNT;
-    IF removed > 0 THEN
-        RAISE NOTICE 'Deduplicated holidays: % duplicate rows removed (kept lowest id per session+title+start_date).', removed;
+    SELECT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'holidays'::regclass
+          AND conname = 'uq_holiday_session_title_dates_target'
+    ) INTO has_phase5a_uq;
+
+    IF has_phase5a_uq THEN
+        RAISE NOTICE 'uq_holiday_session_title_dates_target exists (Phase 5A+ active); skipping legacy holiday deduplication.';
     ELSE
-        RAISE NOTICE 'No duplicate holidays found; dedupe skipped.';
+        DELETE FROM holidays a
+        USING holidays b
+        WHERE a.id > b.id
+          AND a.academic_session_id = b.academic_session_id
+          AND a.title = b.title
+          AND a.start_date = b.start_date;
+        GET DIAGNOSTICS removed = ROW_COUNT;
+        IF removed > 0 THEN
+            RAISE NOTICE 'Deduplicated holidays: % duplicate rows removed (kept lowest id per session+title+start_date).', removed;
+        ELSE
+            RAISE NOTICE 'No duplicate holidays found; dedupe skipped.';
+        END IF;
     END IF;
 END $$;
 
-\echo '=== [2/7] holidays UNIQUE constraint (schema name: uq_holiday_session_title_date) ==='
+\echo '=== [2/7] holidays UNIQUE constraint (legacy uq_holiday_session_title_date only pre-Phase 5A) ==='
 DO $$
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint
-                   WHERE conname = 'uq_holiday_session_title_date') THEN
+    IF EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'holidays'::regclass
+          AND conname = 'uq_holiday_session_title_dates_target'
+    ) THEN
+        RAISE NOTICE 'uq_holiday_session_title_dates_target enforces Phase 5A+ uniqueness; skipping legacy uq_holiday_session_title_date.';
+    ELSIF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'holidays'::regclass
+          AND conname = 'uq_holiday_session_title_date'
+    ) THEN
         ALTER TABLE holidays
             ADD CONSTRAINT uq_holiday_session_title_date
             UNIQUE (academic_session_id, title, start_date);
@@ -221,6 +241,7 @@ FROM pg_constraint
 WHERE connamespace = 'public'::regnamespace
   AND conname IN (
         'uq_holiday_session_title_date',
+        'uq_holiday_session_title_dates_target',
         'fee_receipts_enrollment_id_fkey',
         'fee_receipts_fee_status_id_fkey',
         'fee_receipts_student_id_fkey',

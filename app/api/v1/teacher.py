@@ -4,9 +4,13 @@ from sqlalchemy import select, or_, and_, func
 from sqlalchemy.orm import selectinload
 from typing import List, Optional
 from datetime import date, datetime
-from app.schemas.user import TeacherResponse, StudentResponse
+from app.schemas.user import TeacherResponse, StudentResponse, build_teacher_response
 from config.database import get_async_db
-from app.api.dependencies import require_teacher, get_current_user, user_is_super_admin
+from app.api.dependencies import (
+    require_teaching_staff,
+    get_current_user,
+    user_is_super_admin,
+)
 from app.models.user import User, Teacher, Student
 from app.models.teacher_assign import TeacherClassAssignment, TeacherSubjectAssignment
 from app.schemas.holiday import HolidayResponse
@@ -57,8 +61,15 @@ from app.schemas.grade import (
     PerformanceLogResponse,
 )
 from app.schemas.diary import TeacherDiarySubmit, TeacherDiaryResponse
-from app.schemas.user import TeacherResponse
 from app.schemas.academic import EnrollmentResponse
+from app.services.staff_hr import (
+    cancel_employee_leave,
+    create_leave_request,
+    get_employee_attendance_history,
+    get_employee_salary_history,
+    list_employee_leaves,
+    list_holidays_for_staff_type,
+)
 
 router = APIRouter(prefix="/teacher", tags=["Instructor Workspace Engine"])
 
@@ -134,37 +145,13 @@ async def _ensure_enrollment_access(
 
 
 def _teacher_response(teacher: Teacher, user: User) -> TeacherResponse:
-    return TeacherResponse(
-        id=str(teacher.id),
-        employee_code=teacher.employee_code,
-        first_name=teacher.first_name,
-        last_name=teacher.last_name,
-        gender=teacher.gender,
-        date_of_birth=teacher.date_of_birth,
-        joining_date=teacher.joining_date,
-        leaving_date=teacher.leaving_date,
-        qualification=teacher.qualification,
-        profile_photo_url=teacher.profile_photo_url,
-        id_document_url=teacher.id_document_url,
-        qualification_document_url=teacher.qualification_document_url,
-        base_salary=float(teacher.base_salary),
-        per_day_leave_deduction=(
-            float(teacher.per_day_leave_deduction)
-            if teacher.per_day_leave_deduction is not None
-            else None
-        ),
-        status=teacher.status,
-        unpaid_salary_balance=float(teacher.unpaid_salary_balance or 0),
-        email=user.email,
-        phone_number=user.phone_number,
-        is_active=user.is_active,
-    )
+    return build_teacher_response(teacher, user)
 
 
 @router.get("/profile", response_model=TeacherResponse)
 async def get_my_profile(
     db: AsyncSession = Depends(get_async_db),
-    user: User = Depends(require_teacher),
+    user: User = Depends(require_teaching_staff),
 ):
     teacher = await _teacher_or_403(db, user)
     return _teacher_response(teacher, user)
@@ -173,7 +160,7 @@ async def get_my_profile(
 @router.get("/my-class-sections", response_model=List[dict])
 async def my_class_sections(
     db: AsyncSession = Depends(get_async_db),
-    user: User = Depends(require_teacher),
+    user: User = Depends(require_teaching_staff),
 ):
     teacher = await _teacher_or_403(db, user)
     assignments = (
@@ -204,7 +191,7 @@ async def my_class_sections(
 @router.get("/my-subjects", response_model=List[dict])
 async def my_subjects(
     db: AsyncSession = Depends(get_async_db),
-    user: User = Depends(require_teacher),
+    user: User = Depends(require_teaching_staff),
 ):
     teacher = await _teacher_or_403(db, user)
     assignments = (
@@ -232,7 +219,7 @@ async def my_subjects(
 async def my_classroom(
     class_section_id: Optional[int] = None,
     db: AsyncSession = Depends(get_async_db),
-    user: User = Depends(require_teacher),
+    user: User = Depends(require_teaching_staff),
 ):
     teacher = await _teacher_or_403(db, user)
 
@@ -272,7 +259,7 @@ async def my_classroom(
 async def get_student_detail(
     student_id: str,
     db: AsyncSession = Depends(get_async_db),
-    user: User = Depends(require_teacher),
+    user: User = Depends(require_teaching_staff),
 ):
     teacher = await _teacher_or_403(db, user)
     student = await db.get(Student, student_id)
@@ -314,7 +301,7 @@ async def get_student_detail(
 async def submit_daily_attendance(
     payload: DailyAttendanceSubmit,
     db: AsyncSession = Depends(get_async_db),
-    user: User = Depends(require_teacher),
+    user: User = Depends(require_teaching_staff),
 ):
     teacher = await _teacher_or_403(db, user)
 
@@ -382,7 +369,7 @@ async def classroom_attendance_history(
     start_date: Optional[date] = None,
     end_date: Optional[date] = None,
     db: AsyncSession = Depends(get_async_db),
-    user: User = Depends(require_teacher),
+    user: User = Depends(require_teaching_staff),
 ):
     teacher = await _teacher_or_403(db, user)
     assigned = (
@@ -426,7 +413,7 @@ async def classroom_attendance_history(
 async def active_exam_terms(
     academic_session_id: Optional[int] = None,
     db: AsyncSession = Depends(get_async_db),
-    user: User = Depends(require_teacher),
+    user: User = Depends(require_teaching_staff),
 ):
     await _teacher_or_403(db, user)
     query = select(ExamTerm)
@@ -440,7 +427,7 @@ async def exam_schedules(
     exam_term_id: Optional[int] = None,
     class_section_id: Optional[int] = None,
     db: AsyncSession = Depends(get_async_db),
-    user: User = Depends(require_teacher),
+    user: User = Depends(require_teaching_staff),
 ):
     teacher = await _teacher_or_403(db, user)
     query = select(ExamSchedule)
@@ -515,7 +502,7 @@ async def submit_grade(
     enrollment_id: int,
     payload: GradeSubmit,
     db: AsyncSession = Depends(get_async_db),
-    user: User = Depends(require_teacher),
+    user: User = Depends(require_teaching_staff),
 ):
     teacher = await _teacher_or_403(db, user)
     enroll = await db.get(StudentAcademicEnrollment, enrollment_id)
@@ -606,7 +593,7 @@ async def submit_grade(
 async def get_student_report_card(
     enrollment_id: int,
     db: AsyncSession = Depends(get_async_db),
-    user: User = Depends(require_teacher),
+    user: User = Depends(require_teaching_staff),
 ):
     teacher = await _teacher_or_403(db, user)
     enroll = await db.get(StudentAcademicEnrollment, enrollment_id)
@@ -691,7 +678,7 @@ async def get_student_report_card(
 async def commit_diary(
     payload: TeacherDiarySubmit,
     db: AsyncSession = Depends(get_async_db),
-    user: User = Depends(require_teacher),
+    user: User = Depends(require_teaching_staff),
 ):
     teacher = await _teacher_or_403(db, user)
     # Diary entries are scoped to the teacher's own subject assignments.
@@ -716,7 +703,7 @@ async def commit_diary(
 @router.get("/diary/history", response_model=List[TeacherDiaryResponse])
 async def diary_history(
     db: AsyncSession = Depends(get_async_db),
-    user: User = Depends(require_teacher),
+    user: User = Depends(require_teaching_staff),
 ):
     teacher = await _teacher_or_403(db, user)
     query = select(TeacherDiary).where(TeacherDiary.teacher_id == str(teacher.id)).order_by(TeacherDiary.entry_date.desc())
@@ -731,7 +718,7 @@ async def diary_history(
 async def create_performance_log(
     payload: PerformanceLogCreate,
     db: AsyncSession = Depends(get_async_db),
-    user: User = Depends(require_teacher),
+    user: User = Depends(require_teaching_staff),
 ):
     teacher = await _teacher_or_403(db, user)
     enroll = await db.get(StudentAcademicEnrollment, payload.enrollment_id)
@@ -755,7 +742,7 @@ async def create_performance_log(
 async def performance_history(
     enrollment_id: int,
     db: AsyncSession = Depends(get_async_db),
-    user: User = Depends(require_teacher),
+    user: User = Depends(require_teaching_staff),
 ):
     teacher = await _teacher_or_403(db, user)
     enroll = await db.get(StudentAcademicEnrollment, enrollment_id)
@@ -774,186 +761,71 @@ async def performance_history(
 async def list_teacher_holidays(
     academic_session_id: Optional[int] = None,
     db: AsyncSession = Depends(get_async_db),
-    user: User = Depends(require_teacher),
+    user: User = Depends(require_teaching_staff),
 ):
-    query = select(Holiday).where(
-        Holiday.applicable_to.in_([HolidayTargetEnum.TEACHER.value, HolidayTargetEnum.ALL.value])
+    teacher = await _teacher_or_403(db, user)
+    return await list_holidays_for_staff_type(
+        db, teacher.staff_type, academic_session_id=academic_session_id
     )
-    if academic_session_id is not None:
-        query = query.where(Holiday.academic_session_id == academic_session_id)
-    return (await db.execute(query.order_by(Holiday.start_date))).scalars().all()
 
 @router.get("/my-attendance", response_model=dict)
 async def get_my_attendance_history(
     start_date: Optional[date] = None,
     end_date: Optional[date] = None,
     db: AsyncSession = Depends(get_async_db),
-    user: User = Depends(require_teacher),
+    user: User = Depends(require_teaching_staff),
 ):
     teacher = await _teacher_or_403(db, user)
-    query = select(TeacherAttendanceLog).where(
-        TeacherAttendanceLog.teacher_id == str(teacher.id),
-        TeacherAttendanceLog.attendance_date >= teacher.joining_date,
+    return await get_employee_attendance_history(
+        db, teacher, start_date=start_date, end_date=end_date
     )
-    if teacher.leaving_date:
-        query = query.where(TeacherAttendanceLog.attendance_date <= teacher.leaving_date)
-    if start_date:
-        query = query.where(TeacherAttendanceLog.attendance_date >= start_date)
-    if end_date:
-        query = query.where(TeacherAttendanceLog.attendance_date <= end_date)
-
-    logs = (
-        await db.execute(query.order_by(TeacherAttendanceLog.attendance_date.desc()))
-    ).scalars().all()
-
-    summary = {
-        "total_days": len(logs),
-        "present": sum(1 for l in logs if l.status == TeacherAttendanceStateEnum.PRESENT.value),
-        "absent": sum(1 for l in logs if l.status == TeacherAttendanceStateEnum.ABSENT.value),
-        "late": sum(1 for l in logs if l.status == TeacherAttendanceStateEnum.LATE.value),
-        "excused": sum(1 for l in logs if l.status == TeacherAttendanceStateEnum.EXCUSED.value),
-        "half_day": sum(1 for l in logs if l.status == TeacherAttendanceStateEnum.HALF_DAY.value),
-    }
-    return {
-        "teacher_id": str(teacher.id),
-        "summary": summary,
-        "records": [TeacherAttendanceResponse.model_validate(l) for l in logs],
-    }
 
 @router.post("/leaves", response_model=TeacherLeaveResponse, status_code=201)
 async def apply_for_leave(
     payload: TeacherLeaveApply,
     db: AsyncSession = Depends(get_async_db),
-    user: User = Depends(require_teacher),
+    user: User = Depends(require_teaching_staff),
 ):
     teacher = await _teacher_or_403(db, user)
-    if payload.end_date < payload.start_date:
-        raise HTTPException(status_code=400, detail="end_date cannot be before start_date")
-
-    # Prevent overlapping pending/approved leave requests
-    overlap = (
-        await db.execute(
-            select(StaffLeave).where(
-                StaffLeave.teacher_id == str(teacher.id),
-                StaffLeave.status.in_(["PENDING", "APPROVED"]),
-                StaffLeave.start_date <= payload.end_date,
-                StaffLeave.end_date >= payload.start_date,
-            )
-        )
-    ).scalar_one_or_none()
-    if overlap:
-        raise HTTPException(
-            status_code=400,
-            detail="You already have a pending or approved leave overlapping these dates.",
-        )
-
-    leave = StaffLeave(
-        teacher_id=str(teacher.id),
-        leave_type=payload.leave_type.strip().upper(),
+    return await create_leave_request(
+        db,
+        teacher=teacher,
+        leave_type=payload.leave_type,
         start_date=payload.start_date,
         end_date=payload.end_date,
-        reason=payload.reason.strip(),
-        status="PENDING",
+        reason=payload.reason,
+        initial_status="PENDING",
     )
-    db.add(leave)
-    await db.commit()
-    await db.refresh(leave)
-    return leave
 
 
 @router.get("/leaves", response_model=List[TeacherLeaveResponse])
 async def list_my_leaves(
     status_filter: Optional[str] = None,
     db: AsyncSession = Depends(get_async_db),
-    user: User = Depends(require_teacher),
+    user: User = Depends(require_teaching_staff),
 ):
     teacher = await _teacher_or_403(db, user)
-    query = select(StaffLeave).where(StaffLeave.teacher_id == str(teacher.id))
-    if status_filter:
-        query = query.where(StaffLeave.status == status_filter.strip().upper())
-    return (await db.execute(query.order_by(StaffLeave.start_date.desc()))).scalars().all()
+    return await list_employee_leaves(db, teacher, status_filter=status_filter)
 
 
 @router.patch("/leaves/{leave_id}/cancel", response_model=TeacherLeaveResponse)
 async def cancel_my_leave(
     leave_id: int,
     db: AsyncSession = Depends(get_async_db),
-    user: User = Depends(require_teacher),
+    user: User = Depends(require_teaching_staff),
 ):
     teacher = await _teacher_or_403(db, user)
-    leave = await db.get(StaffLeave, leave_id)
-    if not leave or str(leave.teacher_id) != str(teacher.id):
-        raise HTTPException(status_code=404, detail="Leave request not found")
-    if leave.status != "PENDING":
-        raise HTTPException(
-            status_code=400,
-            detail=f"Only PENDING leave requests can be cancelled (current status: {leave.status}).",
-        )
-    leave.status = "CANCELLED"
-    await db.commit()
-    await db.refresh(leave)
-    return leave
+    return await cancel_employee_leave(
+        db,
+        teacher=teacher,
+        leave_id=leave_id,
+        cancelled_by_user_id=str(user.id),
+    )
 
 @router.get("/my-salary-history", response_model=TeacherMySalarySummaryResponse)
 async def get_my_salary_history(
     db: AsyncSession = Depends(get_async_db),
-    user: User = Depends(require_teacher),
+    user: User = Depends(require_teaching_staff),
 ):
     teacher = await _teacher_or_403(db, user)
-    tid = str(teacher.id)
-
-    ledger_rows = (
-        await db.execute(
-            select(TeacherSalaryLedger)
-            .where(TeacherSalaryLedger.teacher_id == tid)
-            .order_by(TeacherSalaryLedger.transaction_date.desc(), TeacherSalaryLedger.id.desc())
-        )
-    ).scalars().all()
-
-    history_rows = (
-        await db.execute(
-            select(SalaryHistory)
-            .where(SalaryHistory.teacher_id == tid)
-            .order_by(SalaryHistory.pay_period_end.desc())
-        )
-    ).scalars().all()
-
-    total_credited = sum(
-        float(r.amount)
-        for r in ledger_rows
-        if r.transaction_type in (SalaryTransactionTypeEnum.CREDIT_BASE.value, SalaryTransactionTypeEnum.BONUS.value)
-    )
-    total_deductions = sum(
-        abs(float(r.amount))
-        for r in ledger_rows
-        if r.transaction_type == SalaryTransactionTypeEnum.DEDUCTION.value
-    )
-    total_paid_out = sum(
-        abs(float(r.amount))
-        for r in ledger_rows
-        if r.transaction_type == SalaryTransactionTypeEnum.PAYOUT.value
-    )
-
-    full_name = (
-        f"{teacher.first_name} {teacher.last_name}".strip()
-        if teacher.last_name
-        else teacher.first_name
-    )
-
-    return TeacherMySalarySummaryResponse(
-        teacher_id=tid,
-        employee_code=teacher.employee_code,
-        teacher_name=full_name,
-        base_salary=float(teacher.base_salary),
-        per_day_leave_deduction=(
-            float(teacher.per_day_leave_deduction)
-            if teacher.per_day_leave_deduction is not None
-            else None
-        ),
-        unpaid_salary_balance=float(teacher.unpaid_salary_balance or 0.0),
-        total_credited=round(total_credited, 2),
-        total_deductions=round(total_deductions, 2),
-        total_paid_out=round(total_paid_out, 2),
-        ledger_transactions=ledger_rows,
-        salary_periods=history_rows,
-    )
+    return await get_employee_salary_history(db, teacher)

@@ -1,8 +1,17 @@
-from pydantic import BaseModel, Field
-from datetime import date
+from datetime import date, datetime
 from typing import List, Optional
+from uuid import UUID as _UUID
+
+from pydantic import BaseModel, Field, field_validator
 
 from app.models.attendance import AttendanceStateEnum, TeacherAttendanceStateEnum
+
+
+def _normalize_uuid(value: str) -> str:
+    try:
+        return str(_UUID(str(value)))
+    except (ValueError, AttributeError, TypeError):
+        raise ValueError("must be a valid UUID")
 
 
 class SingleStudentAttendance(BaseModel):
@@ -36,17 +45,28 @@ class AttendanceSummaryResponse(BaseModel):
     excused: int
     attendance_percentage: float
 
+
 class TeacherAttendanceCreate(BaseModel):
     teacher_id: str
     attendance_date: date
     status: TeacherAttendanceStateEnum
     remarks: Optional[str] = None
 
+    @field_validator("teacher_id")
+    @classmethod
+    def _valid_teacher_uuid(cls, v: str) -> str:
+        return _normalize_uuid(v)
+
 
 class SingleTeacherAttendance(BaseModel):
     teacher_id: str
     status: TeacherAttendanceStateEnum
     remarks: Optional[str] = None
+
+    @field_validator("teacher_id")
+    @classmethod
+    def _valid_teacher_uuid(cls, v: str) -> str:
+        return _normalize_uuid(v)
 
 
 class DailyTeacherAttendanceBulkSubmit(BaseModel):
@@ -65,9 +85,40 @@ class TeacherAttendanceResponse(BaseModel):
     attendance_date: date
     status: str
     remarks: Optional[str] = None
+    employee_code: Optional[str] = None
+    employee_name: Optional[str] = None
+    staff_type: Optional[str] = None
+    designation: Optional[str] = None
 
     class Config:
         from_attributes = True
+
+
+class EmployeeAttendanceStatsItem(BaseModel):
+    teacher_id: str
+    employee_code: Optional[str] = None
+    employee_name: Optional[str] = None
+    staff_type: Optional[str] = None
+    designation: Optional[str] = None
+    total_records: int
+    present: int
+    absent: int
+    late: int
+    excused: int
+    half_day: int
+    attendance_percentage: float
+
+
+class TeacherAttendanceSummaryResponse(BaseModel):
+    total_records: int
+    present: int
+    absent: int
+    late: int
+    excused: int
+    half_day: int
+    attendance_percentage: float
+    by_employee: List[EmployeeAttendanceStatsItem] = []
+
 
 class TeacherLeaveApply(BaseModel):
     leave_type: str = Field(..., min_length=2, max_length=50, examples=["CASUAL", "SICK", "EARNED", "UNPAID"])
@@ -84,6 +135,18 @@ class TeacherLeaveResponse(BaseModel):
     end_date: date
     reason: Optional[str] = None
     status: str
+    is_paid: bool = True
+    reviewed_by_user_id: Optional[str] = None
+    reviewed_at: Optional[datetime] = None
+    cancelled_by_user_id: Optional[str] = None
+    cancelled_at: Optional[datetime] = None
 
     class Config:
         from_attributes = True
+
+
+class StaffLeaveAdminResponse(TeacherLeaveResponse):
+    employee_code: Optional[str] = None
+    employee_name: Optional[str] = None
+    staff_type: Optional[str] = None
+    designation: Optional[str] = None

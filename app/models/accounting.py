@@ -5,7 +5,8 @@ is tracked per enrollment. Teacher salary is a normalized ledger + period histor
 """
 import enum
 from datetime import date, datetime
-from typing import Optional
+from decimal import Decimal
+from typing import List, Optional
 
 from sqlalchemy import (
     Integer,
@@ -15,10 +16,13 @@ from sqlalchemy import (
     Date,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     UniqueConstraint,
     CheckConstraint,
+    DDL,
     Index,
     Text,
+    event,
     func,
 )
 from sqlalchemy.dialects.postgresql import UUID
@@ -56,7 +60,20 @@ class SalaryTransactionTypeEnum(str, enum.Enum):
 
 class SalaryPayoutStatusEnum(str, enum.Enum):
     PENDING = "PENDING"
+    PARTIAL = "PARTIAL"
     PROCESSED = "PROCESSED"
+
+
+class SalaryLedgerSourceEnum(str, enum.Enum):
+    LEGACY = "LEGACY"
+    AUTO_PAYROLL = "AUTO_PAYROLL"
+    MANUAL = "MANUAL"
+    PAYOUT = "PAYOUT"
+
+
+class SalarySettlementTypeEnum(str, enum.Enum):
+    PAYOUT = "PAYOUT"
+    MANUAL_DEDUCTION = "MANUAL_DEDUCTION"
 
 
 class StudentFeeStructure(Base):
@@ -179,7 +196,24 @@ class FeeReceipt(Base):
 class TeacherSalaryLedger(Base):
     __tablename__ = "teacher_salary_ledger"
     __table_args__ = (
+        UniqueConstraint("id", "teacher_id", name="uq_teacher_salary_ledger_id_teacher"),
+        ForeignKeyConstraint(
+            ["salary_history_id", "teacher_id"],
+            ["salary_history.id", "salary_history.teacher_id"],
+            name="fk_teacher_salary_ledger_history_teacher",
+            use_alter=True,
+        ),
+        CheckConstraint(
+            "transaction_type IN ('CREDIT_BASE','BONUS','DEDUCTION','PAYOUT')",
+            name="ck_teacher_salary_ledger_type",
+        ),
+        CheckConstraint(
+            "source IN ('LEGACY','AUTO_PAYROLL','MANUAL','PAYOUT')",
+            name="ck_teacher_salary_ledger_source",
+        ),
         Index("ix_teacher_salary_ledger_teacher_id", "teacher_id"),
+        Index("ix_teacher_salary_ledger_salary_history_id", "salary_history_id"),
+        Index("ix_teacher_salary_ledger_source", "source"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
@@ -187,17 +221,57 @@ class TeacherSalaryLedger(Base):
         UUID(as_uuid=False), ForeignKey("teachers.id", ondelete="CASCADE"), nullable=False
     )
     transaction_type: Mapped[str] = mapped_column(String(15), nullable=False)
-    amount: Mapped[float] = mapped_column(Numeric(12, 2), nullable=False)
+    amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
     transaction_date: Mapped[date] = mapped_column(Date, nullable=False)
-    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    salary_history_id: Mapped[Optional[int]] = mapped_column(
+        BigInteger, ForeignKey("salary_history.id", ondelete="SET NULL"), nullable=True
+    )
+    source: Mapped[str] = mapped_column(
+        String(20),
+        default=SalaryLedgerSourceEnum.MANUAL.value,
+        server_default=SalaryLedgerSourceEnum.MANUAL.value,
+        nullable=False,
+    )
+    created_by_user_id: Mapped[Optional[str]] = mapped_column(
+        UUID(as_uuid=False), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
 
     teacher: Mapped["Teacher"] = relationship("Teacher")
+    salary_history: Mapped[Optional["SalaryHistory"]] = relationship(
+        "SalaryHistory",
+        primaryjoin="TeacherSalaryLedger.salary_history_id == SalaryHistory.id",
+        foreign_keys="[TeacherSalaryLedger.salary_history_id]",
+    )
+    created_by: Mapped[Optional["User"]] = relationship("User")
+    settlements: Mapped[List["SalaryHistorySettlement"]] = relationship(
+        "SalaryHistorySettlement",
+        primaryjoin="TeacherSalaryLedger.id == SalaryHistorySettlement.ledger_entry_id",
+        foreign_keys="[SalaryHistorySettlement.ledger_entry_id]",
+        back_populates="ledger_entry",
+        cascade="all, delete-orphan",
+    )
 
 
 class SalaryHistory(Base):
     __tablename__ = "salary_history"
     __table_args__ = (
         UniqueConstraint("teacher_id", "pay_period_end", name="uq_salary_teacher_period"),
+        UniqueConstraint("id", "teacher_id", name="uq_salary_history_id_teacher"),
+        CheckConstraint(
+            "payout_status IN ('PENDING','PARTIAL','PROCESSED')",
+            name="ck_salary_history_payout_status",
+        ),
+        CheckConstraint("paid_amount >= 0", name="ck_salary_history_paid_amount_ge_0"),
+        CheckConstraint("adjusted_amount >= 0", name="ck_salary_history_adjusted_amount_ge_0"),
+        CheckConstraint(
+            "paid_amount + adjusted_amount <= GREATEST(net_salary, 0)",
+            name="ck_salary_history_settled_le_net",
+        ),
+        Index("ix_salary_history_teacher_id", "teacher_id"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
@@ -205,11 +279,129 @@ class SalaryHistory(Base):
         UUID(as_uuid=False), ForeignKey("teachers.id", ondelete="CASCADE"), nullable=False
     )
     pay_period_end: Mapped[date] = mapped_column(Date, nullable=False)
-    gross_salary: Mapped[float] = mapped_column(Numeric(12, 2), nullable=False)
-    total_deductions: Mapped[float] = mapped_column(Numeric(12, 2), nullable=False)
-    net_salary: Mapped[float] = mapped_column(Numeric(12, 2), nullable=False)
+    gross_salary: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    total_deductions: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    net_salary: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    paid_amount: Mapped[Decimal] = mapped_column(
+        Numeric(12, 2), default=Decimal("0.00"), server_default="0.00", nullable=False
+    )
+    adjusted_amount: Mapped[Decimal] = mapped_column(
+        Numeric(12, 2), default=Decimal("0.00"), server_default="0.00", nullable=False
+    )
     payout_status: Mapped[str] = mapped_column(
-        String(15), default=SalaryPayoutStatusEnum.PROCESSED.value, nullable=False
+        String(15),
+        default=SalaryPayoutStatusEnum.PENDING.value,
+        server_default=SalaryPayoutStatusEnum.PENDING.value,
+        nullable=False,
+    )
+    paid_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
     teacher: Mapped["Teacher"] = relationship("Teacher")
+    settlements: Mapped[List["SalaryHistorySettlement"]] = relationship(
+        "SalaryHistorySettlement",
+        primaryjoin="SalaryHistory.id == SalaryHistorySettlement.salary_history_id",
+        foreign_keys="[SalaryHistorySettlement.salary_history_id]",
+        back_populates="salary_history",
+        cascade="all, delete-orphan",
+    )
+
+
+class SalaryHistorySettlement(Base):
+    """Normalized allocation linking cash payouts or manual deductions to SalaryHistory periods."""
+
+    __tablename__ = "salary_history_settlements"
+    __table_args__ = (
+        CheckConstraint(
+            "settlement_type IN ('PAYOUT','MANUAL_DEDUCTION')",
+            name="ck_salary_settlement_type",
+        ),
+        CheckConstraint("amount > 0", name="ck_salary_settlement_amount_gt_0"),
+        UniqueConstraint("salary_history_id", "ledger_entry_id", name="uq_salary_settlement_history_ledger"),
+        ForeignKeyConstraint(
+            ["salary_history_id", "teacher_id"],
+            ["salary_history.id", "salary_history.teacher_id"],
+            name="fk_salary_settlement_history_teacher",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["ledger_entry_id", "teacher_id"],
+            ["teacher_salary_ledger.id", "teacher_salary_ledger.teacher_id"],
+            name="fk_salary_settlement_ledger_teacher",
+            ondelete="CASCADE",
+        ),
+        Index("ix_salary_settlements_teacher_id", "teacher_id"),
+        Index("ix_salary_settlements_history_id", "salary_history_id"),
+        Index("ix_salary_settlements_ledger_id", "ledger_entry_id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    teacher_id: Mapped[str] = mapped_column(
+        UUID(as_uuid=False), ForeignKey("teachers.id", ondelete="CASCADE"), nullable=False
+    )
+    salary_history_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("salary_history.id", ondelete="CASCADE"), nullable=False
+    )
+    ledger_entry_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("teacher_salary_ledger.id", ondelete="CASCADE"), nullable=False
+    )
+    settlement_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    teacher: Mapped["Teacher"] = relationship(
+        "Teacher",
+        primaryjoin="Teacher.id == SalaryHistorySettlement.teacher_id",
+        foreign_keys="[SalaryHistorySettlement.teacher_id]",
+    )
+    salary_history: Mapped["SalaryHistory"] = relationship(
+        "SalaryHistory",
+        primaryjoin="SalaryHistory.id == SalaryHistorySettlement.salary_history_id",
+        foreign_keys="[SalaryHistorySettlement.salary_history_id]",
+        back_populates="settlements",
+    )
+    ledger_entry: Mapped["TeacherSalaryLedger"] = relationship(
+        "TeacherSalaryLedger",
+        primaryjoin="TeacherSalaryLedger.id == SalaryHistorySettlement.ledger_entry_id",
+        foreign_keys="[SalaryHistorySettlement.ledger_entry_id]",
+        back_populates="settlements",
+    )
+
+
+# Ensure SQLAlchemy `Base.metadata.create_all()` on empty PostgreSQL DBs uses
+# column-scoped ON DELETE SET NULL (salary_history_id) so deleting SalaryHistory
+# clears salary_history_id without trying to null NOT NULL teacher_id.
+event.listen(
+    Base.metadata,
+    "after_create",
+    DDL(
+        """
+        DO $$
+        DECLARE
+            def TEXT;
+        BEGIN
+            SELECT pg_get_constraintdef(oid)
+              INTO def
+              FROM pg_constraint
+             WHERE conrelid = 'teacher_salary_ledger'::regclass
+               AND conname = 'fk_teacher_salary_ledger_history_teacher';
+
+            IF def IS NULL OR POSITION('ON DELETE SET NULL (salary_history_id)' IN def) = 0 THEN
+                IF def IS NOT NULL THEN
+                    ALTER TABLE teacher_salary_ledger
+                        DROP CONSTRAINT fk_teacher_salary_ledger_history_teacher;
+                END IF;
+                ALTER TABLE teacher_salary_ledger
+                    ADD CONSTRAINT fk_teacher_salary_ledger_history_teacher
+                    FOREIGN KEY (salary_history_id, teacher_id)
+                    REFERENCES salary_history (id, teacher_id)
+                    ON DELETE SET NULL (salary_history_id);
+            END IF;
+        END $$;
+        """
+    ).execute_if(dialect="postgresql"),
+)

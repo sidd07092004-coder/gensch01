@@ -4,7 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
 from config.database import get_async_db
-from app.models.holiday import Holiday
+from app.models.holiday import Holiday, HolidayTargetEnum
 from app.models.academic import AcademicSession
 from app.schemas.holiday import HolidayResponse
 
@@ -24,7 +24,11 @@ async def get_public_holidays(
         if current:
             academic_session_id = current.id
 
-    query = select(Holiday)
+    query = select(Holiday).where(
+        Holiday.applicable_to.in_(
+            [HolidayTargetEnum.ALL.value, HolidayTargetEnum.STUDENT.value]
+        )
+    )
     if academic_session_id:
         query = query.where(Holiday.academic_session_id == academic_session_id)
     query = query.order_by(Holiday.start_date.asc())

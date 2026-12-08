@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field, field_validator
 from config.database import get_async_db
 from config.security import hash_password, validate_password_strength
 from app.api.dependencies import require_admin, require_super_admin, get_current_user
-from app.models.user import User, Role, RolePermission, UserRole, Permission, RoleNameEnum
+from app.models.user import User, Role, RolePermission, UserRole, Permission, RoleNameEnum, PermissionCode
 from app.models.enrolment import StudentParentLink
 from app.models.user import Student
 
@@ -328,6 +328,8 @@ async def _set_role_permissions(db: AsyncSession, role: Role, codes: List[str]) 
     if not codes:
         await db.execute(delete(RolePermission).where(RolePermission.role_id == role.id))
         return
+    if PermissionCode.ALL.value in codes:
+        raise HTTPException(400, "Wildcard permission '*' cannot be assigned to custom roles")
 
     perms = (await db.execute(select(Permission).where(Permission.permission_code.in_(codes)))).scalars().all()
     if not perms:

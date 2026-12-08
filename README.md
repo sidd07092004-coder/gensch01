@@ -222,7 +222,7 @@ All endpoints are exposed in `/docs` and `/openapi.json`. Summary by router:
   `academic-sessions` (+ activate, enrollments), `promotions`
 - **Students**: `students` (+ collect-fee), `enrollments`
 - **Admissions**: `applications` (+ review, enroll)
-- **Teachers**: `teachers` (+ assign-class, assign-subject), `admins`
+- **Teachers**: `teachers` (+ assign-class, assign-subject, `holiday-calendar`), `admins`
 - **Exams**: `exam-terms`, `exam-schedules`
 - **Fees**: `fee-structures`, `fee-adjustments`, `fees/status-dashboard`, `fees/receipts`
 - **Payroll**: `payroll/run`, `payroll/summary`, `payroll/ledger/{id}`, `payroll/payout`,
@@ -233,7 +233,7 @@ All endpoints are exposed in `/docs` and `/openapi.json`. Summary by router:
 - **Timetable**: `timetable/slots`
 - **HR/Staff**: `rstaff/departments`, `rstaff/leaves` (+ review)
 - **Notices**: `publish`, `notices`, `notifications/maintenance`
-- **Holidays**: `holidays`
+- **Holidays**: `holidays`, `holiday-calendars` (+ `/{id}/holidays/{holiday_id}`, `/{id}/holidays`)
 - **Gallery**: `gallery/albums`, `gallery/album`, `gallery/album/{id}/image`, `.../video`
 - **Access control**: `access/roles`, `access/permissions`, `access/users`,
   `access/parent-links`

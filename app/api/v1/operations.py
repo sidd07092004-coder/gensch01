@@ -17,12 +17,20 @@ from pydantic import BaseModel, Field, StringConstraints, field_validator
 NonBlankStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 from config.database import get_async_db
-from app.api.dependencies import require_any_staff, require_permission
-from app.models.user import Student, Teacher
+from app.api.dependencies import get_current_user, require_any_staff, require_permission
+from app.models.user import Student, Teacher, StaffTypeEnum, TeacherStatusEnum, User
 from app.models.academic import AcademicSession, ClassSection
 from app.models.enrolment import StudentAcademicEnrollment
 from app.models.attendance import StudentAttendanceLog
 from app.models.accounting import StudentMonthlyFeeStatus, FeeStatusEnum
+from app.schemas.attendance import StaffLeaveAdminResponse
+from app.services.staff_hr import (
+    VALID_LEAVE_STATUSES,
+    cancel_admin_leave,
+    create_leave_request,
+    review_employee_leave,
+    serialize_admin_leave,
+)
 from app.models.operations import (
     BusRoute,
     BusStop,
@@ -205,7 +213,8 @@ class LeaveCreate(BaseModel):
 
 
 class LeaveReview(BaseModel):
-    status: str = Field(..., pattern="^(APPROVED|REJECTED|CANCELLED)$")
+    status: str = Field(..., min_length=1, max_length=20)
+    is_paid: Optional[bool] = None
 
 
 class DepartmentUpdate(BaseModel):
@@ -689,6 +698,16 @@ async def list_library_issues(
 # =============================================================================
 # Timetable
 # =============================================================================
+async def _validate_teaching_slot_teacher(db: AsyncSession, teacher_id: str) -> None:
+    teacher = await db.get(Teacher, teacher_id)
+    if not teacher:
+        raise HTTPException(400, "teacher_id does not exist")
+    if teacher.status == TeacherStatusEnum.LEFT:
+        raise HTTPException(400, "Cannot assign a teacher with status LEFT to timetable slots")
+    if teacher.staff_type != StaffTypeEnum.TEACHING.value:
+        raise HTTPException(400, "Only TEACHING employees can be assigned to timetable slots")
+
+
 @router.post("/timetable/slots", status_code=201, dependencies=[Depends(require_permission("timetable:write"))])
 async def create_timetable_slot(payload: TimetableSlotCreate, db: AsyncSession = Depends(get_async_db)):
     if not await db.get(ClassSection, payload.class_section_id):
@@ -698,8 +717,7 @@ async def create_timetable_slot(payload: TimetableSlotCreate, db: AsyncSession =
         if not await db.get(ClassSubject, payload.class_subject_id):
             raise HTTPException(400, "class_subject_id does not exist")
     if payload.teacher_id is not None:
-        if not await db.get(Teacher, payload.teacher_id):
-            raise HTTPException(400, "teacher_id does not exist")
+        await _validate_teaching_slot_teacher(db, payload.teacher_id)
     dup = (await db.execute(
         select(TimetableSlot).where(
             TimetableSlot.class_section_id == payload.class_section_id,
@@ -749,6 +767,8 @@ async def update_timetable_slot(slot_id: int, payload: TimetableSlotCreate, db: 
     slot = await db.get(TimetableSlot, slot_id)
     if not slot:
         raise HTTPException(404, "Slot not found")
+    if payload.teacher_id is not None:
+        await _validate_teaching_slot_teacher(db, payload.teacher_id)
     data = payload.model_dump(exclude_unset=True)
     if data.get("start_time"):
         data["start_time"] = _parse_time(data["start_time"])
@@ -841,33 +861,113 @@ async def delete_department(dept_id: int, db: AsyncSession = Depends(get_async_d
     return {"status": "success", "message": "Department deleted"}
 
 
-@router.post("/rstaff/leaves", status_code=201, dependencies=[Depends(require_permission("teacher:write"))])
+@router.post(
+    "/rstaff/leaves",
+    response_model=StaffLeaveAdminResponse,
+    status_code=201,
+    dependencies=[Depends(require_permission("staff_leave:write"))],
+)
 async def apply_leave(payload: LeaveCreate, db: AsyncSession = Depends(get_async_db)):
-    if not await db.get(Teacher, payload.teacher_id):
-        raise HTTPException(404, "Teacher not found")
-    if payload.end_date < payload.start_date:
-        raise HTTPException(400, "end_date must be on or after start_date")
-    leave = StaffLeave(**payload.model_dump())
-    db.add(leave)
-    await db.commit()
-    await db.refresh(leave)
-    return leave
+    teacher = await db.get(Teacher, payload.teacher_id)
+    if not teacher:
+        raise HTTPException(404, "Employee not found")
+    leave = await create_leave_request(
+        db,
+        teacher=teacher,
+        leave_type=payload.leave_type,
+        start_date=payload.start_date,
+        end_date=payload.end_date,
+        reason=payload.reason,
+        initial_status=payload.status,
+    )
+    return serialize_admin_leave(leave, teacher)
 
 
-@router.get("/rstaff/leaves", dependencies=[Depends(require_permission("teacher:read"))])
-async def list_leaves(db: AsyncSession = Depends(get_async_db)):
-    return (await db.execute(select(StaffLeave).order_by(StaffLeave.start_date.desc()))).scalars().all()
+@router.get(
+    "/rstaff/leaves",
+    response_model=List[StaffLeaveAdminResponse],
+    dependencies=[Depends(require_permission("staff_leave:read"))],
+)
+async def list_leaves(
+    staff_type: Optional[StaffTypeEnum] = None,
+    designation: Optional[str] = None,
+    employee_id: Optional[_UUID] = None,
+    teacher_id: Optional[_UUID] = None,
+    status: Optional[str] = None,
+    start_date: Optional[date] = None,
+    end_date: Optional[date] = None,
+    db: AsyncSession = Depends(get_async_db),
+):
+    if employee_id and teacher_id and str(employee_id) != str(teacher_id):
+        raise HTTPException(400, "employee_id and teacher_id must match when both are provided")
+    if start_date and end_date and end_date < start_date:
+        raise HTTPException(400, "end_date cannot be before start_date")
+
+    query = select(StaffLeave, Teacher).join(Teacher, Teacher.id == StaffLeave.teacher_id)
+    target_emp_id = employee_id or teacher_id
+    if target_emp_id:
+        query = query.where(StaffLeave.teacher_id == str(target_emp_id))
+    if staff_type is not None:
+        query = query.where(Teacher.staff_type == staff_type.value)
+    if designation and designation.strip():
+        query = query.where(Teacher.designation.ilike(f"%{designation.strip()}%"))
+    if status:
+        norm_status = status.strip().upper()
+        if norm_status not in VALID_LEAVE_STATUSES:
+            raise HTTPException(
+                400,
+                f"Invalid leave status '{status}'. Allowed: {', '.join(sorted(VALID_LEAVE_STATUSES))}.",
+            )
+        query = query.where(StaffLeave.status == norm_status)
+    if start_date:
+        query = query.where(StaffLeave.end_date >= start_date)
+    if end_date:
+        query = query.where(StaffLeave.start_date <= end_date)
+
+    rows = (
+        await db.execute(query.order_by(StaffLeave.start_date.desc(), StaffLeave.id.desc()))
+    ).all()
+    return [serialize_admin_leave(leave, teacher) for leave, teacher in rows]
 
 
-@router.patch("/rstaff/leaves/{leave_id}/review", dependencies=[Depends(require_permission("teacher:write"))])
-async def review_leave(leave_id: int, payload: LeaveReview, db: AsyncSession = Depends(get_async_db)):
-    leave = await db.get(StaffLeave, leave_id)
-    if not leave:
-        raise HTTPException(404, "Leave not found")
-    leave.status = payload.status
-    await db.commit()
-    await db.refresh(leave)
-    return leave
+@router.patch(
+    "/rstaff/leaves/{leave_id}/review",
+    response_model=StaffLeaveAdminResponse,
+    dependencies=[Depends(require_permission("staff_leave:approve"))],
+)
+async def review_leave(
+    leave_id: int,
+    payload: LeaveReview,
+    db: AsyncSession = Depends(get_async_db),
+    current_user: User = Depends(get_current_user),
+):
+    leave, teacher = await review_employee_leave(
+        db,
+        leave_id=leave_id,
+        target_status=payload.status,
+        reviewed_by_user_id=str(current_user.id),
+        is_paid=payload.is_paid,
+    )
+    return serialize_admin_leave(leave, teacher)
+
+
+@router.delete(
+    "/rstaff/leaves/{leave_id}",
+    response_model=StaffLeaveAdminResponse,
+    status_code=200,
+    dependencies=[Depends(require_permission("staff_leave:write"))],
+)
+async def delete_leave(
+    leave_id: int,
+    db: AsyncSession = Depends(get_async_db),
+    current_user: User = Depends(get_current_user),
+):
+    leave, teacher = await cancel_admin_leave(
+        db,
+        leave_id=leave_id,
+        cancelled_by_user_id=str(current_user.id),
+    )
+    return serialize_admin_leave(leave, teacher)
 
 
 # ---------------------------------------------------------------------------
