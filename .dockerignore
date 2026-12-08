@@ -1,0 +1,19 @@
+# Exclude secrets, version control, local dev/test state, and runtime storage from Docker image
+.env
+.env.*
+!.env.example
+.git/
+.venv/
+__pycache__/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.pg16/
+.pgdata/
+.pgsocket/
+storage/
+tests/
+work/
+*.dump
+*.log
