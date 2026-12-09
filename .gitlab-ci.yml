@@ -86,7 +86,7 @@ db_migrate:
       echo "2. Confirm Phase 5A.1 guard in 2026-migration.sql is active."
       echo "3. Never execute db/schema.sql on an existing production database."
       echo "==================================================================="
-    - test -n "${DATABASE_URL:-}" || { echo "FATAL: Protected DATABASE_URL CI/CD variable is not set." >&2; exit 1; }
+      test -n "${DATABASE_URL:-}" || { echo "FATAL: Protected DATABASE_URL CI/CD variable is not set." >&2; exit 1; }
     - |
       case "$DATABASE_URL" in
         postgresql+asyncpg://*)
@@ -146,9 +146,10 @@ deploy_production:
     - docker-EPS
   script:
     - set -eu
-    - test -n "${DATABASE_URL:-}" || { echo "FATAL: Protected DATABASE_URL CI/CD variable is not set." >&2; exit 1; }
-    - test -n "${SECRET_KEY:-}" || { echo "FATAL: Protected SECRET_KEY CI/CD variable is not set." >&2; exit 1; }
-    - test -n "${SEED_ADMIN_PASSWORD:-}" || { echo "FATAL: SEED_ADMIN_PASSWORD CI/CD variable is not set." >&2; exit 1; }
+    - |
+      test -n "${DATABASE_URL:-}" || { echo "FATAL: Protected DATABASE_URL CI/CD variable is not set." >&2; exit 1; }
+      test -n "${SECRET_KEY:-}" || { echo "FATAL: Protected SECRET_KEY CI/CD variable is not set." >&2; exit 1; }
+      test -n "${SEED_ADMIN_PASSWORD:-}" || { echo "FATAL: SEED_ADMIN_PASSWORD CI/CD variable is not set." >&2; exit 1; }
     - |
       NEW_IMAGE="$IMAGE_NAME:$CI_COMMIT_SHORT_SHA"
       PREV_CONTAINER="${CONTAINER_NAME}_previous"
