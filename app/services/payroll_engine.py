@@ -38,11 +38,10 @@ from app.models.accounting import (
     TeacherSalaryLedger,
 )
 from app.models.attendance import TeacherAttendanceLog, TeacherAttendanceStateEnum
-from app.models.holiday import Holiday
 from app.models.operations import StaffLeave
 from app.models.user import Teacher, TeacherStatusEnum
 from app.schemas.user import format_full_name
-from app.services.staff_hr import applicable_holiday_targets_for_staff
+from app.services.holiday_calendars import resolve_employee_holiday_dates
 
 TWO_DP = Decimal("0.01")
 _ZERO = Decimal("0.00")
@@ -519,7 +518,7 @@ class PayrollEngineService:
         existing_period_tids: set[str] = set()
         leaves_by_tid: dict[str, list[StaffLeave]] = {}
         att_by_tid: dict[str, dict[date, str]] = {}
-        holiday_dates_by_target: dict[str, set[date]] = {"ALL": set(), "TEACHER": set()}
+        holiday_dates_by_tid: dict[str, set[date]] = {}
 
         if teacher_ids:
             existing_rows = (
@@ -532,23 +531,12 @@ class PayrollEngineService:
             ).all()
             existing_period_tids = {str(r[0]) for r in existing_rows}
 
-            holiday_rows = (
-                await db.execute(
-                    select(Holiday).where(
-                        Holiday.start_date <= pay_period_end,
-                        Holiday.end_date >= month_start,
-                        Holiday.applicable_to.in_(["ALL", "TEACHER"]),
-                    )
-                )
-            ).scalars().all()
-            for h in holiday_rows:
-                target = str(h.applicable_to)
-                bucket = holiday_dates_by_target.setdefault(target, set())
-                cur = max(month_start, h.start_date)
-                end_h = min(pay_period_end, h.end_date)
-                while cur <= end_h:
-                    bucket.add(cur)
-                    cur += timedelta(days=1)
+            holiday_dates_by_tid = await resolve_employee_holiday_dates(
+                db,
+                teachers,
+                start_date=month_start,
+                end_date=pay_period_end,
+            )
 
             leave_rows = (
                 await db.execute(
@@ -593,9 +581,7 @@ class PayrollEngineService:
                 skipped_existing_count += 1
                 continue
 
-            applicable_holidays: set[date] = set()
-            for target_code in applicable_holiday_targets_for_staff(teacher.staff_type):
-                applicable_holidays.update(holiday_dates_by_target.get(target_code, set()))
+            applicable_holidays = holiday_dates_by_tid.get(tid, set())
 
             breakdown = calculate_employee_monthly_compensation(
                 teacher=teacher,

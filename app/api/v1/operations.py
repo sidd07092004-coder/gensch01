@@ -851,7 +851,7 @@ async def update_department(dept_id: int, payload: DepartmentUpdate, db: AsyncSe
     return dept
 
 
-@router.delete("/rstaff/depart ments/{dept_id}", status_code=200, dependencies=[Depends(require_permission("teacher:write"))])
+@router.delete("/rstaff/departments/{dept_id}", status_code=200, dependencies=[Depends(require_permission("teacher:write"))])
 async def delete_department(dept_id: int, db: AsyncSession = Depends(get_async_db)):
     dept = await db.get(StaffDepartment, dept_id)
     if not dept:

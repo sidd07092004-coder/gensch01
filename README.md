@@ -155,14 +155,18 @@ The system ships these roles:
 |---------------|--------|-----------------------------------------------|
 | `SUPER_ADMIN` | yes    | Everything (`*`); can manage roles/users      |
 | `ADMIN`       | yes    | Everything (`*`)                              |
-| `TEACHER`     | yes    | Teacher workbench endpoints                   |
+| `TEACHER`     | yes    | Teacher academic workbench + own `/teacher/*` & `/staff/*` |
 | `STUDENT`     | yes    | Student portal (read-only)                    |
-| `PARENT`      | yes    | Parent portal (read-only)                     |
+| `PARENT`      | yes    | Parent portal (read-only, own-child only)     |
+| `SCHOOL_ADMIN`| operational | School administration (`holiday:*`, `teacher*`, `student*`, `fee*`, `payroll*`, `staff_leave:*`, no `*`) |
+| `ACCOUNTANT`  | operational | `fee:read/:write`, `payroll:read/:write`, `student:read`, `teacher:read`, `dashboard:read` |
+| `LIBRARIAN`   | operational | `library:read/:write`, `student:read`, `teacher:read`, `dashboard:read` |
+| `SWEEPER`     | operational | Self-service `/staff/*` profile, holidays, attendance, leaves, salary (when login enabled; 0 admin permissions) |
 | `FEE_ADMIN`   | custom | `fee:read`, `fee:write`, `dashboard:read`     |
 | `LIB_ADMIN`   | custom | `library:read`, `library:write`, `dashboard:read` |
 
 The **super admin** can create arbitrary custom roles and grant any subset of the
-permission catalog at runtime via `/admin/access/roles`.
+permission catalog at runtime via `/admin/access/roles` (custom/operational roles never receive `*` wildcard grants).
 
 ### Permission catalog
 
@@ -170,18 +174,21 @@ Each admin endpoint is gated by a specific permission code:
 
 | Code                          | Scope                                       |
 |-------------------------------|---------------------------------------------|
+| `user:read` / `:write`        | User accounts & user documents              |
 | `academic:read` / `:write`    | Classes, sections, class-sections, subjects |
 | `academic:session:activate`   | Activate/switch academic session            |
 | `academic:promote`            | Promote students between sessions           |
 | `timetable:read` / `:write`   | Timetable slots                             |
 | `student:read` / `:write`     | Student records & enrollments               |
 | `admission:read` / `:review`  | Application listing / review & enroll       |
-| `teacher:read` / `:write`     | Staff & assignments                         |
+| `teacher:read` / `:write`     | Staff registry, assignments & departments   |
+| `teacher_attendance:read` / `:write` | Common staff attendance logs & bulk submission |
+| `staff_leave:read` / `:write` / `:approve` | Common staff leave requests, cancellation & paid/unpaid review |
 | `exam:read` / `:write`        | Exam terms & schedules                      |
 | `fee:read` / `:write`         | Fee structures, collections, receipts       |
-| `payroll:read` / `:write`     | Payroll & salary ledgers                    |
+| `payroll:read` / `:write`     | Payroll runs, payouts, adjustments & ledgers |
 | `notice:read` / `:write`      | Notices                                     |
-| `holiday:read` / `:write`     | Holidays                                    |
+| `holiday:read` / `:write`     | Holidays & role-based holiday calendars     |
 | `gallery:read` / `:write`     | Gallery albums & media                      |
 | `transport:read` / `:write`   | Transport routes & allocations              |
 | `library:read` / `:write`     | Library books & issues                      |
@@ -217,27 +224,31 @@ All endpoints are exposed in `/docs` and `/openapi.json`. Summary by router:
 |--------|------|-------------------------|
 | POST   | `/auth/login` | Authenticate, get JWT   |
 
-#### Admin workspace (`/admin`) — 73 routes
+#### Admin workspace (`/admin`)
 - **Academic**: `classes`, `sections`, `class-sections`, `subjects`, `class-subjects`,
   `academic-sessions` (+ activate, enrollments), `promotions`
-- **Students**: `students` (+ collect-fee), `enrollments`
-- **Admissions**: `applications` (+ review, enroll)
-- **Teachers**: `teachers` (+ assign-class, assign-subject, `holiday-calendar`), `admins`
+- **Students**: `students` (+ collect-fee, documents), `enrollments`, `student-attendance`
+- **Admissions**: `applications` (+ review, enroll, cancel)
+- **Employees & Admins**: `teachers` (+ `link-existing`, assign-class, assign-subject, `holiday-calendar`, documents), `admins` (+ activate)
+- **Staff Attendance**: `teacher-attendance` (+ `bulk`, `summary`, optional `limit`/`offset` pagination, per-employee holiday calendar validation)
 - **Exams**: `exam-terms`, `exam-schedules`
 - **Fees**: `fee-structures`, `fee-adjustments`, `fees/status-dashboard`, `fees/receipts`
-- **Payroll**: `payroll/run`, `payroll/summary`, `payroll/ledger/{id}`, `payroll/payout`,
-  `payroll/adjustment`, `payroll/history/{id}`
+- **Payroll**: `payroll/run`, `payroll/summary` (filterable by `staff_type`/`designation`/`employee_id`/`status`), `payroll/ledger/{id}`, `payroll/payout`, `payroll/adjustment`, `payroll/history/{id}`
 - **Dashboard**: `dashboard/stats`, `dashboard/attendance-report`, `dashboard/fee-collection-report`
 - **Transport**: `transport/routes`, `transport/stops`, `transport/allocations`
 - **Library**: `library/books`, `library/copies`, `library/issues` (+ return)
 - **Timetable**: `timetable/slots`
-- **HR/Staff**: `rstaff/departments`, `rstaff/leaves` (+ review)
+- **HR/Staff**: `rstaff/departments`, `rstaff/leaves` (+ `review`, `DELETE` soft cancellation)
 - **Notices**: `publish`, `notices`, `notifications/maintenance`
-- **Holidays**: `holidays`, `holiday-calendars` (+ `/{id}/holidays/{holiday_id}`, `/{id}/holidays`)
-- **Gallery**: `gallery/albums`, `gallery/album`, `gallery/album/{id}/image`, `.../video`
-- **Access control**: `access/roles`, `access/permissions`, `access/users`,
-  `access/parent-links`
+- **Holidays & Holiday Calendars**: `holidays` (validated against `AcademicSession.start_date..end_date`), `holiday-calendars` (+ `/{id}/holidays/{holiday_id}`, `/{id}/holidays`)
+- **Gallery**: `gallery/albums`, `gallery/album`, `gallery/album/{id}/image`, `.../video`, `gallery/assets/{id}`
+- **Access control**: `access/roles`, `access/permissions`, `access/users` (+ roles), `access/parent-links`
 - **Accounting**: `accounting/trigger-monthly-fees`
+
+#### Common Staff Self-Service (`/staff`) — active `TEACHING` and `NON_TEACHING` employees
+`profile`, `holidays` (resolved from active compatible calendar or legacy fallback), `my-attendance`, `leaves` (`GET`/`POST`/`PATCH /{id}/cancel`/`DELETE /{id}`), `my-salary-history`.
+
+See [docs/frontend-backend-handoff.md](docs/frontend-backend-handoff.md) for the complete 249-operation API contract, request/response schemas, RBAC matrix, and business rules.
 
 #### Parent portal (`/parent/portal`) — read-only, own-child only
 `my-children`, `child/{student_id}/profile`, `/attendance`, `/report-card`, `/fees`,
@@ -294,6 +305,22 @@ All endpoints are exposed in `/docs` and `/openapi.json`. Summary by router:
   filterable by `student_id`, `receipt_number`, `month_year`.
 
 ---
+
+## API Testing
+
+Run automated unit and PostgreSQL 17 integration tests **only against isolated disposable test databases** (never point `TEST_DATABASE_URL` at production):
+
+```bash
+export TEST_DATABASE_URL="postgresql+asyncpg://postgres:postgres@localhost:5432/ekdant_test"
+python3 -m unittest discover -s tests -v
+```
+
+Targeted suites in `tests/`:
+- `test_phase1_staff_foundation.py` — Unified `teachers` staff registry & constraints
+- `test_phase2_onboarding_rbac.py` — Teaching/non-teaching onboarding, non-login activation, operational RBAC
+- `test_phase3_attendance_leave_self_service.py` — Staff attendance, leaves, `/staff/*`, soft `DELETE` cancellation
+- `test_phase4a_schema_foundation.py` / `test_phase4b_leave_pay_audit.py` / `test_phase4c_universal_payroll.py` / `test_phase4d_release_verification.py` — Decimal payroll engine, FIFO settlements, ledger composite FKs, concurrency, reconciliation
+- `test_phase5a_holiday_calendar_foundation.py` / `test_phase5b_holiday_calendars_and_migration_safety.py` / `test_phase5c_holiday_calendar_integration.py` — Role-based holiday calendars, migration safety, attendance/payroll/self-service resolution
 
 ## Support
 

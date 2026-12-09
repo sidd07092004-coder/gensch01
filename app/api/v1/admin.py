@@ -142,13 +142,15 @@ from app.schemas.attendance import (
     TeacherAttendanceSummaryResponse,
 )
 from app.services.staff_hr import (
-    applicable_holiday_targets_for_staff,
     build_admin_attendance_summary,
-    get_blocking_holiday,
     serialize_attendance_log,
     validate_employee_for_attendance,
 )
-from app.services.holiday_calendars import ensure_calendar_compatible_with_staff_type
+from app.services.holiday_calendars import (
+    ensure_calendar_compatible_with_staff_type,
+    get_blocking_holiday_for_employee,
+    resolve_employee_holidays,
+)
 from app.schemas.holiday import HolidayCreate, HolidayUpdate, HolidayResponse
 from app.schemas.notification import NoticeCreate, NoticeUpdate, NoticeResponse
 from app.schemas.gallery import AlbumCreate, AlbumUpdate, YoutubeLinkPayload
@@ -2738,7 +2740,9 @@ async def create_or_upsert_teacher_attendance(
 
     validate_employee_for_attendance(teacher, payload.attendance_date)
 
-    blocking_holiday = await get_blocking_holiday(db, payload.attendance_date, teacher.staff_type)
+    blocking_holiday = await get_blocking_holiday_for_employee(
+        db, teacher, payload.attendance_date
+    )
     if blocking_holiday:
         raise HTTPException(
             status_code=400,
@@ -2793,19 +2797,12 @@ async def bulk_submit_teacher_attendance(
     ).scalars().all()
     teachers_by_id = {str(t.id): t for t in teachers}
 
-    date_holidays = (
-        await db.execute(
-            select(Holiday)
-            .where(
-                Holiday.start_date <= payload.attendance_date,
-                Holiday.end_date >= payload.attendance_date,
-                Holiday.applicable_to.in_(
-                    [HolidayTargetEnum.TEACHER.value, HolidayTargetEnum.ALL.value]
-                ),
-            )
-            .order_by(Holiday.id.asc())
-        )
-    ).scalars().all()
+    resolved_holidays_by_tid = await resolve_employee_holidays(
+        db,
+        teachers,
+        start_date=payload.attendance_date,
+        end_date=payload.attendance_date,
+    )
 
     # Validate every record completely before applying any ORM writes (no partial writes)
     for rec in payload.records:
@@ -2814,11 +2811,8 @@ async def bulk_submit_teacher_attendance(
             raise HTTPException(status_code=404, detail=f"Employee {rec.teacher_id} not found")
         validate_employee_for_attendance(teacher, payload.attendance_date)
 
-        applicable_targets = set(applicable_holiday_targets_for_staff(teacher.staff_type))
-        blocking = next(
-            (h for h in date_holidays if h.applicable_to in applicable_targets),
-            None,
-        )
+        emp_holidays = resolved_holidays_by_tid.get(rec.teacher_id, [])
+        blocking = emp_holidays[0] if emp_holidays else None
         if blocking:
             emp_name = format_full_name(teacher.first_name, teacher.last_name)
             raise HTTPException(
@@ -2875,6 +2869,8 @@ async def list_teacher_attendance(
     employee_status: Optional[str] = None,
     start_date: Optional[date] = None,
     end_date: Optional[date] = None,
+    limit: Optional[int] = Query(None, ge=1, le=500),
+    offset: int = Query(0, ge=0),
     db: AsyncSession = Depends(get_async_db),
 ):
     query = _build_teacher_attendance_query(
@@ -2887,14 +2883,15 @@ async def list_teacher_attendance(
         start_date=start_date,
         end_date=end_date,
     )
-    rows = (
-        await db.execute(
-            query.order_by(
-                TeacherAttendanceLog.attendance_date.desc(),
-                TeacherAttendanceLog.id.desc(),
-            )
-        )
-    ).all()
+    stmt = query.order_by(
+        TeacherAttendanceLog.attendance_date.desc(),
+        TeacherAttendanceLog.id.desc(),
+    )
+    if offset:
+        stmt = stmt.offset(offset)
+    if limit is not None:
+        stmt = stmt.limit(limit)
+    rows = (await db.execute(stmt)).all()
     return [serialize_attendance_log(log, teacher) for log, teacher in rows]
 
 
@@ -2940,7 +2937,9 @@ async def update_teacher_attendance(
 
     validate_employee_for_attendance(teacher, log.attendance_date)
 
-    blocking_holiday = await get_blocking_holiday(db, log.attendance_date, teacher.staff_type)
+    blocking_holiday = await get_blocking_holiday_for_employee(
+        db, teacher, log.attendance_date
+    )
     if blocking_holiday:
         raise HTTPException(
             status_code=400,
