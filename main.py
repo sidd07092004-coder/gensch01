@@ -1,4 +1,4 @@
-from app.api.v1 import admin, teacher, auth, notifications, student, parent, public_gallery, public_admission_form, public, access_control, operations
+from app.api.v1 import admin, holiday_calendars, teacher, staff, auth, notifications, student, parent, public_gallery, public_admission_form, public, access_control, operations
 from fastapi import FastAPI, Request, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -40,9 +40,11 @@ async def global_exception_handler(request: Request, exc: Exception):
 
 # ── Routers ────────────────────────────────────────────────────────────
 app.include_router(admin.router)
+app.include_router(holiday_calendars.router)
 app.include_router(access_control.router)
 app.include_router(operations.router)
 app.include_router(teacher.router)
+app.include_router(staff.router)
 app.include_router(auth.router)
 app.include_router(notifications.router)
 app.include_router(student.router)

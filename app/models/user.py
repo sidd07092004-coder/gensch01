@@ -7,6 +7,7 @@ inherit their PK from users.id (1:1 relationship).
 """
 import enum
 from datetime import date, datetime
+from decimal import Decimal
 from typing import List, Optional
 
 from sqlalchemy import (
@@ -21,11 +22,12 @@ from sqlalchemy import (
     Numeric,
     UniqueConstraint,
     CheckConstraint,
+    Index,
     TIMESTAMP,
     func,
 )
 from sqlalchemy.dialects.postgresql import UUID
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
 from app.models.base import Base
 
@@ -72,6 +74,9 @@ class PermissionCode(str, enum.Enum):
     TEACHER_WRITE = "teacher:write"
     TEACHER_ATTENDANCE_READ = "teacher_attendance:read"
     TEACHER_ATTENDANCE_WRITE = "teacher_attendance:write"
+    STAFF_LEAVE_READ = "staff_leave:read"
+    STAFF_LEAVE_WRITE = "staff_leave:write"
+    STAFF_LEAVE_APPROVE = "staff_leave:approve"
 
     # ---- Exams ----
     EXAM_READ = "exam:read"
@@ -113,6 +118,11 @@ class TeacherStatusEnum(str, enum.Enum):
     ACTIVE = "ACTIVE"
     SUSPENDED = "SUSPENDED"
     LEFT = "LEFT"
+
+
+class StaffTypeEnum(str, enum.Enum):
+    TEACHING = "TEACHING"
+    NON_TEACHING = "NON_TEACHING"
 
 
 class User(Base):
@@ -222,7 +232,7 @@ class Admin(Base):
 
 
 class Teacher(Base):
-    """Teacher profile. PK doubles as the FK into users.id (1:1)."""
+    """Common employee/staff profile (teaching and non-teaching). PK doubles as FK into users.id (1:1)."""
 
     __tablename__ = "teachers"
 
@@ -230,17 +240,24 @@ class Teacher(Base):
         UUID(as_uuid=False), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
     )
     employee_code: Mapped[str] = mapped_column(String(50), unique=True, nullable=False)
+    staff_type: Mapped[str] = mapped_column(
+        String(20),
+        default=StaffTypeEnum.TEACHING.value,
+        server_default=StaffTypeEnum.TEACHING.value,
+        nullable=False,
+    )
+    designation: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     first_name: Mapped[str] = mapped_column(String(100), nullable=False)
-    last_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    last_name: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     gender: Mapped[Optional[str]] = mapped_column(
         String(15), nullable=True
     )
-    date_of_birth: Mapped[date] = mapped_column(Date, nullable=False)
+    date_of_birth: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     joining_date: Mapped[date] = mapped_column(Date, nullable=False)
     leaving_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     qualification: Mapped[Optional[str]] = mapped_column(String(150), nullable=True)
-    base_salary: Mapped[float] = mapped_column(Numeric(12, 2), nullable=False)
-    per_day_leave_deduction: Mapped[Optional[float]] = mapped_column(Numeric(10, 2), nullable=True)
+    base_salary: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    per_day_leave_deduction: Mapped[Optional[Decimal]] = mapped_column(Numeric(10, 2), nullable=True)
     profile_photo_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     id_document_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     qualification_document_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
@@ -249,13 +266,36 @@ class Teacher(Base):
         default=TeacherStatusEnum.ACTIVE,
         nullable=False,
     )
-    unpaid_salary_balance: Mapped[float] = mapped_column(
-        Numeric(12, 2), default=0.00, server_default="0.00", nullable=False
+    unpaid_salary_balance: Mapped[Decimal] = mapped_column(
+        Numeric(12, 2), default=Decimal("0.00"), server_default="0.00", nullable=False
+    )
+    holiday_calendar_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("holiday_calendars.id", ondelete="SET NULL"), nullable=True
     )
     user: Mapped["User"] = relationship("User", back_populates="teacher_profile")
+    holiday_calendar: Mapped[Optional["HolidayCalendar"]] = relationship(
+        "HolidayCalendar", back_populates="teachers"
+    )
+
+    @validates("staff_type")
+    def _validate_staff_type(self, _key: str, value: str | StaffTypeEnum) -> str:
+        if isinstance(value, StaffTypeEnum):
+            return value.value
+        if isinstance(value, str):
+            norm = value.strip().upper()
+            if norm in (StaffTypeEnum.TEACHING.value, StaffTypeEnum.NON_TEACHING.value):
+                return norm
+        raise ValueError(f"Invalid staff_type: {value!r}")
 
     __table_args__ = (
         CheckConstraint("base_salary >= 0", name="ck_teachers_base_salary_ge_0"),
+        CheckConstraint(
+            "staff_type IN ('TEACHING','NON_TEACHING')",
+            name="ck_teachers_staff_type",
+        ),
+        Index("ix_teachers_staff_type", "staff_type"),
+        Index("ix_teachers_designation", "designation"),
+        Index("ix_teachers_holiday_calendar_id", "holiday_calendar_id"),
     )
 
 

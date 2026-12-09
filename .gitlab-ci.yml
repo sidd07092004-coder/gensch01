@@ -1,12 +1,9 @@
 stages:
+  - validate-and-build
   - db-migrate
-  - build-and-deploy
+  - deploy
 
-# Only branch pipelines on the deploy branches (main/reference) are ever
-# created. Every other ref (master, feature branches, tags, MR pipelines) is
-# rejected up front so GitLab does NOT create an empty pipeline and does not
-# surface confusing "no jobs" / "invalid configuration" warnings. This mirrors
-# the previous per-job `only: [main, reference]` behavior exactly.
+# Only branch pipelines on main / reference are created.
 workflow:
   rules:
     - if: '$CI_COMMIT_BRANCH == "main" || $CI_COMMIT_BRANCH == "reference"'
@@ -15,78 +12,215 @@ workflow:
 variables:
   CONTAINER_NAME: "generic-school-management-backend"
   IMAGE_NAME: "generic-school-management-backend"
-  CONTAINER_PORT: "8001"
+  CONTAINER_PORT: "8005"
   DOCKER_HOST: "unix:///var/run/docker.sock"
   CORS_ORIGINS: "http://localhost:3000,http://localhost:5173,http://10.2.22.108:1002,https://vidyaarth.aumbl.com"
 
 # -----------------------------------------------------------------------------
-# db-migrate: applies db/migrations/2026-migration.sql BEFORE the app container
-# starts. The new backend code assumes schema parity with db/schema.sql, so the
-# migration MUST succeed first; a failed migration here BLOCKS the deploy.
-# The job is a no-op on a fresh schema.sql database (guards make it idempotent).
-#
-# Prod PostgreSQL is the DOCKERIZED container `ekdant-postgres` (image
-# postgres:17-bookworm) running on the SAME VM as the app containers, publishing
-# 0.0.0.0:5432->5432/tcp — there is NO system/separate PostgreSQL to talk to.
-# This job uses the same docker:29.3.1 image as build_and_deploy; the runner
-# supplies the docker socket (DOCKER_HOST: unix:///var/run/docker.sock), so the
-# migration is applied INSIDE the container via `docker exec -i`.
+# Stage 1 (Automatic): Static sanity validation + build candidate Docker image.
+# Does NOT touch production database or live running container.
+# Preserves existing `$IMAGE_NAME:latest` until production health checks pass.
 # -----------------------------------------------------------------------------
-db_migrate:
-  stage: db-migrate
-  image: docker:29.3.1        # docker CLI only; the runner supplies the socket
-  rules:
-    - if: '$CI_COMMIT_BRANCH == "main" || $CI_COMMIT_BRANCH == "reference"'
-  tags:
-    - docker-EPS              # same runner as build_and_deploy (has docker-socket access)
-  script:
-    - echo "Applying DB migration (db/migrations/2026-migration.sql)..."
-    - docker exec -i ekdant-postgres psql -U generic_admin -d generic_school_db -v ON_ERROR_STOP=1 -f - < db/migrations/2026-migration.sql
-    - echo "DB migration applied successfully."
-
-build_and_deploy:
-  stage: build-and-deploy
+validate_and_build:
+  stage: validate-and-build
   image: docker:29.3.1
   rules:
     - if: '$CI_COMMIT_BRANCH == "main" || $CI_COMMIT_BRANCH == "reference"'
   tags:
     - docker-EPS
   script:
-    - echo "Starting backend build and deployment process..."
-    - echo "Building Backend Docker image..."
-    - docker build -t $IMAGE_NAME:$CI_COMMIT_REF_SLUG -t $IMAGE_NAME:latest .
-
-    - echo "Stopping and removing existing backend container..."
-    - docker stop $CONTAINER_NAME || true
-    - docker rm $CONTAINER_NAME || true
-
-    - echo "Running new backend container..."
-    - echo "NOTE - ACCESS_TOKEN_EXPIRE_MINUTES is a DEAD var (code reads JWT_EXPIRY_HOURS from config/settings.py). Passing JWT_EXPIRY_HOURS=8."
-    - echo "NOTE - if the frontend origin differs from the settings.py defaults, add -e CORS_ORIGINS=\"\$CORS_ORIGINS\" to the docker run block below."
+    - set -eu
     - |
-      docker run -d \
-        --name $CONTAINER_NAME \
+      MIGRATION_FILES="
+      db/migrations/2026-migration.sql
+      db/migrations/2026-phase1-staff-foundation.sql
+      db/migrations/2026-phase2-rbac-operational-roles.sql
+      db/migrations/2026-phase3-staff-attendance-leave-rbac.sql
+      db/migrations/2026-phase4-payroll-schema-foundation.sql
+      db/migrations/2026-phase4b-leave-pay-classification-backfill.sql
+      db/migrations/2026-phase4c-settlement-integrity.sql
+      db/migrations/2026-phase4c1-ledger-ownership-fk.sql
+      db/migrations/2026-phase5a-holiday-calendar-foundation.sql
+      "
+      for f in $MIGRATION_FILES; do
+        test -f "$f" || { echo "Missing required migration file: $f" >&2; exit 1; }
+      done
+    - echo "Building candidate backend Docker image ($IMAGE_NAME:$CI_COMMIT_SHORT_SHA)..."
+    - docker build -t "$IMAGE_NAME:$CI_COMMIT_SHORT_SHA" -t "$IMAGE_NAME:candidate-$CI_COMMIT_REF_SLUG" .
+    - echo "Compiling application Python modules inside candidate image..."
+    - docker run --rm --entrypoint python "$IMAGE_NAME:$CI_COMMIT_SHORT_SHA" -m compileall -q app main.py
+    - echo "Candidate image build and static validation succeeded."
+
+# -----------------------------------------------------------------------------
+# Stage 2 (Manual Protected Gate): Ordered Production SQL Migrations.
+#
+# Uses protected CI/CD variable DATABASE_URL (normalized ONLY from
+# postgresql+asyncpg:// -> postgresql:// for psql). Never echoes credentials.
+# Executes all nine SQL migration files sequentially and independently via
+# `psql -v ON_ERROR_STOP=1`, preserving CREATE INDEX CONCURRENTLY outside
+# transaction blocks. Never runs db/schema.sql against existing production DB.
+#
+# PRE-MIGRATION BACKUP VERIFICATION REQUIREMENT:
+#   Before triggering this manual job, verify a fresh pg_dump / volume snapshot
+#   exists on the production database server and confirm sufficient disk space.
+# -----------------------------------------------------------------------------
+db_migrate:
+  stage: db-migrate
+  image: docker:29.3.1
+  needs:
+    - validate_and_build
+  environment:
+    name: production
+  allow_failure: false
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main" || $CI_COMMIT_BRANCH == "reference"'
+      when: manual
+  tags:
+    - docker-EPS
+  script:
+    - set -eu
+    - |
+      echo "==================================================================="
+      echo "PRE-MIGRATION BACKUP VERIFICATION CHECKLIST"
+      echo "1. Confirm a verified production pg_dump / snapshot exists."
+      echo "2. Confirm Phase 5A.1 guard in 2026-migration.sql is active."
+      echo "3. Never execute db/schema.sql on an existing production database."
+      echo "==================================================================="
+      test -n "${DATABASE_URL:-}" || { echo "FATAL: Protected DATABASE_URL CI/CD variable is not set." >&2; exit 1; }
+    - |
+      case "$DATABASE_URL" in
+        postgresql+asyncpg://*)
+          MIGRATION_DATABASE_URL="postgresql://${DATABASE_URL#postgresql+asyncpg://}"
+          ;;
+        postgresql://*)
+          MIGRATION_DATABASE_URL="$DATABASE_URL"
+          ;;
+        *)
+          echo "FATAL: Unexpected DATABASE_URL driver scheme." >&2
+          exit 1
+          ;;
+      esac
+      export MIGRATION_DATABASE_URL
+    - |
+      MIGRATION_FILES="
+      db/migrations/2026-migration.sql
+      db/migrations/2026-phase1-staff-foundation.sql
+      db/migrations/2026-phase2-rbac-operational-roles.sql
+      db/migrations/2026-phase3-staff-attendance-leave-rbac.sql
+      db/migrations/2026-phase4-payroll-schema-foundation.sql
+      db/migrations/2026-phase4b-leave-pay-classification-backfill.sql
+      db/migrations/2026-phase4c-settlement-integrity.sql
+      db/migrations/2026-phase4c1-ledger-ownership-fk.sql
+      db/migrations/2026-phase5a-holiday-calendar-foundation.sql
+      "
+      for f in $MIGRATION_FILES; do
+        echo "Applying ordered migration: $f"
+        docker run --rm -i --network=host -e MIGRATION_DATABASE_URL postgres:17-bookworm \
+          sh -eu -c 'exec psql "$MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 -f -' < "$f"
+        echo "Completed migration: $f"
+      done
+    - unset MIGRATION_DATABASE_URL
+    - echo "All ordered SQL migrations completed successfully."
+
+# -----------------------------------------------------------------------------
+# Stage 3 (Manual Protected Gate): Rollback-Safe Production Deployment.
+#
+# Does NOT run seed_admin.py automatically (master-admin provisioning is a
+# separate controlled manual/one-time operation).
+# Retains the previous container and image until `/health` on port 8005 passes;
+# restores the previous container automatically if startup or health check fails.
+# -----------------------------------------------------------------------------
+deploy_production:
+  stage: deploy
+  image: docker:29.3.1
+  needs:
+    - validate_and_build
+    - db_migrate
+  environment:
+    name: production
+  allow_failure: false
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main" || $CI_COMMIT_BRANCH == "reference"'
+      when: manual
+  tags:
+    - docker-EPS
+  script:
+    - set -eu
+    - |
+      test -n "${DATABASE_URL:-}" || { echo "FATAL: Protected DATABASE_URL CI/CD variable is not set." >&2; exit 1; }
+      test -n "${SECRET_KEY:-}" || { echo "FATAL: Protected SECRET_KEY CI/CD variable is not set." >&2; exit 1; }
+      test -n "${SEED_ADMIN_PASSWORD:-}" || { echo "FATAL: SEED_ADMIN_PASSWORD CI/CD variable is not set." >&2; exit 1; }
+    - |
+      NEW_IMAGE="$IMAGE_NAME:$CI_COMMIT_SHORT_SHA"
+      PREV_CONTAINER="${CONTAINER_NAME}_previous"
+      PREV_IMAGE_TAG="$IMAGE_NAME:previous"
+      HAS_PREV=0
+
+      if ! docker image inspect "$NEW_IMAGE" >/dev/null 2>&1; then
+        echo "Candidate image $NEW_IMAGE not cached on runner; building..."
+        docker build -t "$NEW_IMAGE" .
+      fi
+
+      docker rm -f "$PREV_CONTAINER" >/dev/null 2>&1 || true
+
+      if docker container inspect "$CONTAINER_NAME" >/dev/null 2>&1; then
+        PREV_IMAGE_ID=$(docker inspect -f '{{.Image}}' "$CONTAINER_NAME")
+        docker tag "$PREV_IMAGE_ID" "$PREV_IMAGE_TAG"
+        echo "Preserving existing container as $PREV_CONTAINER for rollback safety..."
+        docker rename "$CONTAINER_NAME" "$PREV_CONTAINER"
+        docker stop "$PREV_CONTAINER" || true
+        HAS_PREV=1
+      fi
+
+      rollback() {
+        echo "ERROR: Deployment startup or /health verification failed; restoring previous container..." >&2
+        docker logs --tail 50 "$CONTAINER_NAME" 2>/dev/null || true
+        docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
+        if [ "$HAS_PREV" = "1" ]; then
+          docker rename "$PREV_CONTAINER" "$CONTAINER_NAME"
+          docker start "$CONTAINER_NAME"
+          echo "Rollback complete: restored $CONTAINER_NAME from $PREV_IMAGE_TAG."
+        fi
+        exit 1
+      }
+
+      echo "Starting new backend container on canonical port $CONTAINER_PORT..."
+      if ! docker run -d \
+        --name "$CONTAINER_NAME" \
         --restart unless-stopped \
         --network=host \
         -v /home/aumble/ekdant_storage:/app/storage \
-        -e DATABASE_URL="$REF_DATABASE_URL" \
-        -e SECRET_KEY="$SECRET_KEY" \
-        -e ALGORITHM="HS256" \
-        -e ACCESS_TOKEN_EXPIRE_MINUTES="30" \
+        -e DATABASE_URL \
+        -e SECRET_KEY \
         -e JWT_EXPIRY_HOURS="8" \
-        -e CORS_ORIGINS="$CORS_ORIGINS" \
-        -e SEED_ADMIN_EMAIL="$SEED_ADMIN_EMAIL" \
-        -e SEED_ADMIN_PASSWORD="$SEED_ADMIN_PASSWORD" \
-        -e SEED_ADMIN_PHONE="$SEED_ADMIN_PHONE" \
-        $IMAGE_NAME:latest
+        -e CORS_ORIGINS \
+        -e SEED_ADMIN_EMAIL \
+        -e SEED_ADMIN_PASSWORD \
+        -e SEED_ADMIN_PHONE \
+        "$NEW_IMAGE"; then
+        rollback
+      fi
 
-    - echo "Running database seed and schema creation..."
-    - docker exec $CONTAINER_NAME python seed_admin.py
+      echo "Running readiness health check (http://127.0.0.1:$CONTAINER_PORT/health)..."
+      HEALTH_OK=0
+      i=1
+      while [ "$i" -le 15 ]; do
+        if docker exec "$CONTAINER_NAME" python -c "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:' + '$CONTAINER_PORT' + '/health', timeout=5).status == 200 else 1)" >/dev/null 2>&1; then
+          HEALTH_OK=1
+          break
+        fi
+        sleep 2
+        i=$((i + 1))
+      done
 
-    - echo "Verifying backend deployment..."
-    - sleep 5
-    - docker ps | grep $CONTAINER_NAME
-    - echo "Health check (liveness + DB readiness)..."
-    - docker exec $CONTAINER_NAME python -c "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:' + '$CONTAINER_PORT' + '/health', timeout=10).status == 200 else 1)"
-    - echo "NOTE - app global handler returns generic 500 bodies; real errors only surface in 'docker logs $CONTAINER_NAME'."
-    - echo "Backend deployment completed successfully."
+      if [ "$HEALTH_OK" != "1" ]; then
+        rollback
+      fi
+
+      docker tag "$NEW_IMAGE" "$IMAGE_NAME:latest"
+      if [ "$HAS_PREV" = "1" ]; then
+        docker rm "$PREV_CONTAINER" >/dev/null 2>&1 || true
+      fi
+
+      docker ps --filter "name=^/${CONTAINER_NAME}$"
+      echo "Backend deployment verified healthy on port $CONTAINER_PORT."

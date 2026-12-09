@@ -17,6 +17,7 @@ from app.models.user import (
     PermissionCode,
     GenderEnum,
     TeacherStatusEnum,
+    StaffTypeEnum,
 )
 from app.models.academic import (
     AcademicSession,
@@ -32,7 +33,13 @@ from app.models.attendance import StudentAttendanceLog, AttendanceStateEnum
 from app.models.grade import ExamTerm, ExamSchedule, AcademicGrade, StudentPerformanceLog
 from app.models.diary import TeacherDiary
 from app.models.notification import SystemNotice, NoticeTargetEnum
-from app.models.holiday import Holiday
+from app.models.holiday import (
+    Holiday,
+    HolidayCalendar,
+    HolidayCalendarEntry,
+    HolidayCalendarTargetEnum,
+    HolidayTargetEnum,
+)
 from app.models.gallery import GalleryAlbum, GalleryAsset, MediaTypeEnum
 from app.models.accounting import (
     StudentFeeStructure,
@@ -41,11 +48,14 @@ from app.models.accounting import (
     FeeReceipt,
     TeacherSalaryLedger,
     SalaryHistory,
+    SalaryHistorySettlement,
     FeeStatusEnum,
     AdjustmentTypeEnum,
     PaymentModeEnum,
     SalaryTransactionTypeEnum,
     SalaryPayoutStatusEnum,
+    SalaryLedgerSourceEnum,
+    SalarySettlementTypeEnum,
 )
 from app.models.teacher_assign import TeacherClassAssignment, TeacherSubjectAssignment
 from app.models.operations import (
@@ -74,6 +84,7 @@ __all__ = [
     "PermissionCode",
     "GenderEnum",
     "TeacherStatusEnum",
+    "StaffTypeEnum",
     "AcademicSession",
     "Class",
     "Section",
@@ -95,6 +106,10 @@ __all__ = [
     "SystemNotice",
     "NoticeTargetEnum",
     "Holiday",
+    "HolidayTargetEnum",
+    "HolidayCalendar",
+    "HolidayCalendarEntry",
+    "HolidayCalendarTargetEnum",
     "GalleryAlbum",
     "GalleryAsset",
     "MediaTypeEnum",
@@ -104,11 +119,14 @@ __all__ = [
     "FeeReceipt",
     "TeacherSalaryLedger",
     "SalaryHistory",
+    "SalaryHistorySettlement",
     "FeeStatusEnum",
     "AdjustmentTypeEnum",
     "PaymentModeEnum",
     "SalaryTransactionTypeEnum",
     "SalaryPayoutStatusEnum",
+    "SalaryLedgerSourceEnum",
+    "SalarySettlementTypeEnum",
     "TeacherClassAssignment",
     "TeacherSubjectAssignment",
     "BusRoute",

@@ -6,7 +6,15 @@ from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 from config.database import get_async_db
-from app.models.user import User, Role, RoleNameEnum, PermissionCode
+from app.models.user import (
+    User,
+    Role,
+    Teacher,
+    RoleNameEnum,
+    PermissionCode,
+    StaffTypeEnum,
+    TeacherStatusEnum,
+)
 from config.settings import SECRET_KEY, JWT_ALGORITHM
 
 oauth2_scheme = APIKeyHeader(name="Authorization", auto_error=False)
@@ -195,6 +203,70 @@ async def require_teacher(user: User = Depends(get_current_user)):
             detail="Access Denied",
         )
     return user
+
+
+async def require_teaching_staff(
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_async_db),
+) -> User:
+    """Require TEACHER role AND an active TEACHING employee profile."""
+    if not _has_role(user, RoleNameEnum.TEACHER):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access Denied",
+        )
+    teacher = await db.get(Teacher, str(user.id))
+    if not teacher:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Teacher profile not found for account",
+        )
+    if teacher.staff_type != StaffTypeEnum.TEACHING.value:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access Denied. Teaching staff classification required.",
+        )
+    if teacher.status != TeacherStatusEnum.ACTIVE:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access Denied. Employee profile is not active.",
+        )
+    return user
+
+
+async def require_staff_profile(
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_async_db),
+) -> Teacher:
+    """Resolve and verify an active employee profile (TEACHING or NON_TEACHING) from the authenticated user."""
+    if _has_role(user, RoleNameEnum.PARENT) or _has_role(user, RoleNameEnum.STUDENT):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access Denied. Employee profile required.",
+        )
+    teacher = (
+        await db.execute(
+            select(Teacher)
+            .options(selectinload(Teacher.user).selectinload(User.roles))
+            .where(Teacher.id == str(user.id))
+        )
+    ).scalar_one_or_none()
+    if not teacher:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access Denied. Employee profile not found for account.",
+        )
+    if teacher.staff_type not in (StaffTypeEnum.TEACHING.value, StaffTypeEnum.NON_TEACHING.value):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access Denied. Invalid employee classification.",
+        )
+    if teacher.status != TeacherStatusEnum.ACTIVE:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access Denied. Employee profile is not active.",
+        )
+    return teacher
 
 
 async def require_student(user: User = Depends(get_current_user)):

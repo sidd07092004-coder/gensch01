@@ -208,8 +208,23 @@ class StaffLeave(Base):
     end_date: Mapped[date] = mapped_column(Date, nullable=False)
     status: Mapped[str] = mapped_column(String(20), server_default="PENDING", nullable=False)
     reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    is_paid: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1", nullable=False)
+    reviewed_by_user_id: Mapped[Optional[str]] = mapped_column(
+        UUID(as_uuid=False), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    reviewed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    cancelled_by_user_id: Mapped[Optional[str]] = mapped_column(
+        UUID(as_uuid=False), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    cancelled_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     teacher: Mapped["Teacher"] = relationship("Teacher")
+    reviewed_by: Mapped[Optional["User"]] = relationship(
+        "User", foreign_keys=[reviewed_by_user_id]
+    )
+    cancelled_by: Mapped[Optional["User"]] = relationship(
+        "User", foreign_keys=[cancelled_by_user_id]
+    )
 
     __table_args__ = (
         CheckConstraint(
@@ -218,4 +233,5 @@ class StaffLeave(Base):
         ),
         CheckConstraint("end_date >= start_date", name="ck_leave_end_ge_start"),
         Index("ix_staff_leaves_teacher", "teacher_id"),
+        Index("ix_staff_leaves_reviewed_by", "reviewed_by_user_id"),
     )

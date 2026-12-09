@@ -69,16 +69,35 @@ CREATE TABLE admins (
     designation VARCHAR(100)
 );
 
+CREATE TABLE holiday_calendars (
+    id                SERIAL PRIMARY KEY,
+    code              VARCHAR(50) NOT NULL UNIQUE,
+    name              VARCHAR(120) NOT NULL,
+    description       TEXT,
+    target_staff_type VARCHAR(20) NOT NULL DEFAULT 'ANY',
+    is_active         BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at        TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT ck_holiday_calendars_target_staff_type CHECK (
+        target_staff_type IN ('TEACHING','NON_TEACHING','ANY')
+    )
+);
+
+CREATE INDEX ix_holiday_calendars_target_staff_type ON holiday_calendars (target_staff_type);
+CREATE INDEX ix_holiday_calendars_is_active ON holiday_calendars (is_active);
+
 -- Native PostgreSQL enum that backs the Teacher.status column.
 CREATE TYPE teacher_status AS ENUM ('ACTIVE', 'SUSPENDED', 'LEFT');
 
 CREATE TABLE teachers (
     id                   UUID PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
     employee_code        VARCHAR(50) NOT NULL UNIQUE,
+    staff_type           VARCHAR(20) NOT NULL DEFAULT 'TEACHING',
+    designation          VARCHAR(100) NULL,
     first_name           VARCHAR(100) NOT NULL,
-    last_name            VARCHAR(100) NOT NULL,
+    last_name            VARCHAR(100) NULL,
     gender               VARCHAR(15),
-    date_of_birth        DATE NOT NULL,
+    date_of_birth        DATE NULL,
     joining_date         DATE NOT NULL,
     leaving_date         DATE NULL,
     profile_photo_url          TEXT NULL,
@@ -88,7 +107,9 @@ CREATE TABLE teachers (
     base_salary          NUMERIC(12,2) NOT NULL,
     status               teacher_status NOT NULL DEFAULT 'ACTIVE',
     unpaid_salary_balance NUMERIC(12,2) NOT NULL DEFAULT 0.00,
-    CONSTRAINT ck_teachers_base_salary_ge_0 CHECK (base_salary >= 0)
+    holiday_calendar_id  INTEGER NULL REFERENCES holiday_calendars (id) ON DELETE SET NULL,
+    CONSTRAINT ck_teachers_base_salary_ge_0 CHECK (base_salary >= 0),
+    CONSTRAINT ck_teachers_staff_type CHECK (staff_type IN ('TEACHING','NON_TEACHING'))
 );
 
 CREATE TABLE students (
@@ -116,6 +137,9 @@ ALTER TABLE students
     ADD COLUMN IF NOT EXISTS email VARCHAR(255);
     
 CREATE INDEX ix_teachers_employee_code ON teachers (employee_code);
+CREATE INDEX ix_teachers_staff_type ON teachers (staff_type);
+CREATE INDEX ix_teachers_designation ON teachers (designation);
+CREATE INDEX ix_teachers_holiday_calendar_id ON teachers (holiday_calendar_id);
 CREATE INDEX ix_students_admission_number ON students (admission_number);
 
 -- =============================================================================
@@ -368,12 +392,23 @@ CREATE TABLE fee_receipts (
 );
 
 CREATE TABLE teacher_salary_ledger (
-    id               BIGSERIAL PRIMARY KEY,
-    teacher_id       UUID        NOT NULL REFERENCES teachers (id) ON DELETE CASCADE,
-    transaction_type VARCHAR(15) NOT NULL,
-    amount           NUMERIC(12,2) NOT NULL,
-    transaction_date DATE        NOT NULL,
-    description      TEXT
+    id                 BIGSERIAL PRIMARY KEY,
+    teacher_id         UUID        NOT NULL REFERENCES teachers (id) ON DELETE CASCADE,
+    transaction_type   VARCHAR(15) NOT NULL,
+    amount             NUMERIC(12,2) NOT NULL,
+    transaction_date   DATE        NOT NULL,
+    description        TEXT,
+    salary_history_id  BIGINT      NULL,
+    source             VARCHAR(20) NOT NULL DEFAULT 'MANUAL',
+    created_by_user_id UUID        NULL REFERENCES users (id) ON DELETE SET NULL,
+    created_at         TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uq_teacher_salary_ledger_id_teacher UNIQUE (id, teacher_id),
+    CONSTRAINT ck_teacher_salary_ledger_type CHECK (
+        transaction_type IN ('CREDIT_BASE','BONUS','DEDUCTION','PAYOUT')
+    ),
+    CONSTRAINT ck_teacher_salary_ledger_source CHECK (
+        source IN ('LEGACY','AUTO_PAYROLL','MANUAL','PAYOUT')
+    )
 );
 
 CREATE TABLE salary_history (
@@ -383,8 +418,50 @@ CREATE TABLE salary_history (
     gross_salary     NUMERIC(12,2) NOT NULL,
     total_deductions NUMERIC(12,2) NOT NULL,
     net_salary       NUMERIC(12,2) NOT NULL,
-    payout_status    VARCHAR(15) NOT NULL DEFAULT 'PROCESSED',
-    CONSTRAINT uq_salary_teacher_period UNIQUE (teacher_id, pay_period_end)
+    paid_amount      NUMERIC(12,2) NOT NULL DEFAULT 0.00,
+    adjusted_amount  NUMERIC(12,2) NOT NULL DEFAULT 0.00,
+    payout_status    VARCHAR(15) NOT NULL DEFAULT 'PENDING',
+    paid_at          TIMESTAMPTZ NULL,
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uq_salary_teacher_period UNIQUE (teacher_id, pay_period_end),
+    CONSTRAINT uq_salary_history_id_teacher UNIQUE (id, teacher_id),
+    CONSTRAINT ck_salary_history_payout_status CHECK (
+        payout_status IN ('PENDING','PARTIAL','PROCESSED')
+    ),
+    CONSTRAINT ck_salary_history_paid_amount_ge_0 CHECK (paid_amount >= 0),
+    CONSTRAINT ck_salary_history_adjusted_amount_ge_0 CHECK (adjusted_amount >= 0),
+    CONSTRAINT ck_salary_history_settled_le_net CHECK (
+        paid_amount + adjusted_amount <= GREATEST(net_salary, 0)
+    )
+);
+
+ALTER TABLE teacher_salary_ledger
+    ADD CONSTRAINT fk_teacher_salary_ledger_history
+    FOREIGN KEY (salary_history_id) REFERENCES salary_history (id) ON DELETE SET NULL;
+
+ALTER TABLE teacher_salary_ledger
+    ADD CONSTRAINT fk_teacher_salary_ledger_history_teacher
+    FOREIGN KEY (salary_history_id, teacher_id)
+    REFERENCES salary_history (id, teacher_id)
+    ON DELETE SET NULL (salary_history_id);
+
+CREATE TABLE salary_history_settlements (
+    id                BIGSERIAL PRIMARY KEY,
+    teacher_id        UUID        NOT NULL REFERENCES teachers (id) ON DELETE CASCADE,
+    salary_history_id BIGINT      NOT NULL REFERENCES salary_history (id) ON DELETE CASCADE,
+    ledger_entry_id   BIGINT      NOT NULL REFERENCES teacher_salary_ledger (id) ON DELETE CASCADE,
+    settlement_type   VARCHAR(20) NOT NULL,
+    amount            NUMERIC(12,2) NOT NULL,
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT ck_salary_settlement_type CHECK (
+        settlement_type IN ('PAYOUT','MANUAL_DEDUCTION')
+    ),
+    CONSTRAINT ck_salary_settlement_amount_gt_0 CHECK (amount > 0),
+    CONSTRAINT uq_salary_settlement_history_ledger UNIQUE (salary_history_id, ledger_entry_id),
+    CONSTRAINT fk_salary_settlement_history_teacher FOREIGN KEY (salary_history_id, teacher_id)
+        REFERENCES salary_history (id, teacher_id) ON DELETE CASCADE,
+    CONSTRAINT fk_salary_settlement_ledger_teacher FOREIGN KEY (ledger_entry_id, teacher_id)
+        REFERENCES teacher_salary_ledger (id, teacher_id) ON DELETE CASCADE
 );
 
 CREATE INDEX ix_student_monthly_fee_status_enrollment_id ON student_monthly_fee_status (enrollment_id);
@@ -392,7 +469,12 @@ CREATE INDEX ix_fee_ledger_adjustments_enrollment_id     ON fee_ledger_adjustmen
 CREATE INDEX ix_fee_receipts_enrollment_id               ON fee_receipts (enrollment_id);
 CREATE INDEX ix_fee_receipts_student_id                  ON fee_receipts (student_id);
 CREATE INDEX ix_teacher_salary_ledger_teacher_id         ON teacher_salary_ledger (teacher_id);
+CREATE INDEX ix_teacher_salary_ledger_salary_history_id  ON teacher_salary_ledger (salary_history_id);
+CREATE INDEX ix_teacher_salary_ledger_source             ON teacher_salary_ledger (source);
 CREATE INDEX ix_salary_history_teacher_id                ON salary_history (teacher_id);
+CREATE INDEX ix_salary_settlements_teacher_id            ON salary_history_settlements (teacher_id);
+CREATE INDEX ix_salary_settlements_history_id            ON salary_history_settlements (salary_history_id);
+CREATE INDEX ix_salary_settlements_ledger_id             ON salary_history_settlements (ledger_entry_id);
 
 -- =============================================================================
 -- 6. SCHOOL OPERATIONS / MEDIA
@@ -405,7 +487,7 @@ CREATE TABLE system_notices (
     content      TEXT NOT NULL,
     target_role  VARCHAR(20),
     published_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    deactivation_date DATE,
+    deactivation_date DATE
 );
 
 CREATE TABLE holidays (
@@ -414,10 +496,24 @@ CREATE TABLE holidays (
     title               VARCHAR(150) NOT NULL,
     start_date          DATE NOT NULL,
     end_date            DATE NOT NULL,
+    applicable_to       VARCHAR(20) NOT NULL DEFAULT 'ALL',
     CONSTRAINT ck_holidays_end_ge_start CHECK (end_date >= start_date),
-    applicable_to VARCHAR(20) NOT NULL DEFAULT 'ALL',
-    CONSTRAINT uq_holiday_session_title_date UNIQUE (academic_session_id, title, start_date)
+    CONSTRAINT ck_holidays_applicable_to CHECK (
+        applicable_to IN ('ALL','STUDENT','TEACHER','STAFF')
+    ),
+    CONSTRAINT uq_holiday_session_title_dates_target UNIQUE (
+        academic_session_id, title, start_date, end_date, applicable_to
+    )
 );
+
+CREATE TABLE holiday_calendar_entries (
+    calendar_id INTEGER NOT NULL REFERENCES holiday_calendars (id) ON DELETE CASCADE,
+    holiday_id  INTEGER NOT NULL REFERENCES holidays (id) ON DELETE CASCADE,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (calendar_id, holiday_id)
+);
+
+CREATE INDEX ix_holiday_calendar_entries_holiday_id ON holiday_calendar_entries (holiday_id);
 
 CREATE TABLE gallery_albums (
     id          SERIAL PRIMARY KEY,
@@ -521,13 +617,18 @@ CREATE TABLE staff_departments (
 );
 
 CREATE TABLE staff_leaves (
-    id         SERIAL PRIMARY KEY,
-    teacher_id UUID NOT NULL REFERENCES teachers (id) ON DELETE CASCADE,
-    leave_type VARCHAR(30) NOT NULL,
-    start_date DATE NOT NULL,
-    end_date   DATE NOT NULL,
-    status     VARCHAR(20) NOT NULL DEFAULT 'PENDING',
-    reason     TEXT,
+    id                   SERIAL PRIMARY KEY,
+    teacher_id           UUID NOT NULL REFERENCES teachers (id) ON DELETE CASCADE,
+    leave_type           VARCHAR(30) NOT NULL,
+    start_date           DATE NOT NULL,
+    end_date             DATE NOT NULL,
+    status               VARCHAR(20) NOT NULL DEFAULT 'PENDING',
+    reason               TEXT,
+    is_paid              BOOLEAN NOT NULL DEFAULT TRUE,
+    reviewed_by_user_id  UUID NULL REFERENCES users (id) ON DELETE SET NULL,
+    reviewed_at          TIMESTAMPTZ NULL,
+    cancelled_by_user_id UUID NULL REFERENCES users (id) ON DELETE SET NULL,
+    cancelled_at         TIMESTAMPTZ NULL,
     CONSTRAINT ck_staff_leaves_status CHECK (
         status IN ('PENDING','APPROVED','REJECTED','CANCELLED')
     ),
@@ -554,6 +655,7 @@ CREATE INDEX ix_library_copies_book       ON library_book_copies (book_id);
 CREATE INDEX ix_library_issues_copy       ON library_issues (book_copy_id);
 CREATE INDEX ix_timetable_slots_class     ON timetable_slots (class_section_id);
 CREATE INDEX ix_staff_leaves_teacher      ON staff_leaves (teacher_id);
+CREATE INDEX ix_staff_leaves_reviewed_by  ON staff_leaves (reviewed_by_user_id);
 
 -- =============================================================================
 -- Optional seed: base roles used by the RBAC layer.
@@ -573,8 +675,12 @@ ON CONFLICT (role_name) DO NOTHING;
 -- Custom roles are normally created by the super admin at runtime
 -- via /admin/access/roles; these are just convenient bootstrap examples.
 INSERT INTO roles (role_name, role_label, is_system) VALUES
-    ('FEE_ADMIN', 'Fee Management Admin', FALSE),
-    ('LIB_ADMIN', 'Library Management Admin', FALSE)
+    ('FEE_ADMIN',    'Fee Management Admin',     FALSE),
+    ('LIB_ADMIN',    'Library Management Admin', FALSE),
+    ('SCHOOL_ADMIN', 'School Administrator',     FALSE),
+    ('ACCOUNTANT',   'Accountant',               FALSE),
+    ('LIBRARIAN',    'Librarian',                FALSE),
+    ('SWEEPER',      'Sweeper / Support Staff',  FALSE)
 ON CONFLICT (role_name) DO NOTHING;
 
 ALTER TABLE teachers

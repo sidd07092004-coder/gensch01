@@ -1,6 +1,7 @@
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pydantic import BaseModel, Field, field_validator
 from typing import Optional, List
-from datetime import date
+from datetime import date, datetime
 from uuid import UUID as _UUID
 
 from app.models.accounting import (
@@ -114,19 +115,63 @@ class FeeAdjustmentResponse(BaseModel):
 
 # --- Teacher salary ledger ---
 
+def _normalize_employee_uuid(value: str) -> str:
+    try:
+        return str(_UUID(str(value)))
+    except (ValueError, AttributeError, TypeError):
+        raise ValueError("teacher_id must be a valid UUID")
+
+
+def _parse_positive_money(value: object) -> Decimal:
+    if isinstance(value, bool):
+        raise ValueError("amount must be a positive numeric value")
+    try:
+        raw = Decimal(str(value).strip())
+    except (InvalidOperation, ValueError, TypeError):
+        raise ValueError("amount must be a valid decimal number")
+    if not raw.is_finite():
+        raise ValueError("amount must be finite")
+    if raw <= Decimal("0"):
+        raise ValueError("amount must be greater than 0")
+    quantized = raw.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    if quantized <= Decimal("0.00"):
+        raise ValueError("amount must be at least 0.01")
+    return quantized
+
+
 class SalaryPayoutRequest(BaseModel):
     teacher_id: str
-    amount: float = Field(..., gt=0)
+    amount: Decimal = Field(..., gt=Decimal("0"))
     transaction_date: date
     description: Optional[str] = None
+
+    @field_validator("teacher_id")
+    @classmethod
+    def _validate_teacher_id(cls, v: str) -> str:
+        return _normalize_employee_uuid(v)
+
+    @field_validator("amount", mode="before")
+    @classmethod
+    def _validate_amount(cls, v: object) -> Decimal:
+        return _parse_positive_money(v)
 
 
 class SalaryAdjustmentRequest(BaseModel):
     teacher_id: str
     transaction_type: SalaryTransactionTypeEnum  # BONUS / DEDUCTION / CREDIT_BASE
-    amount: float = Field(..., gt=0)
+    amount: Decimal = Field(..., gt=Decimal("0"))
     transaction_date: date
     description: Optional[str] = None
+
+    @field_validator("teacher_id")
+    @classmethod
+    def _validate_teacher_id(cls, v: str) -> str:
+        return _normalize_employee_uuid(v)
+
+    @field_validator("amount", mode="before")
+    @classmethod
+    def _validate_amount(cls, v: object) -> Decimal:
+        return _parse_positive_money(v)
 
 
 class SalaryLedgerEntryResponse(BaseModel):
@@ -136,6 +181,10 @@ class SalaryLedgerEntryResponse(BaseModel):
     amount: float
     transaction_date: date
     description: Optional[str] = None
+    salary_history_id: Optional[int] = None
+    source: Optional[str] = None
+    created_by_user_id: Optional[str] = None
+    created_at: Optional[datetime] = None
 
     class Config:
         from_attributes = True
@@ -145,8 +194,15 @@ class TeacherSalaryStatusResponse(BaseModel):
     teacher_id: str
     teacher_name: str
     employee_code: str
+    staff_type: Optional[str] = None
+    designation: Optional[str] = None
+    status: Optional[str] = None
+    login_enabled: Optional[bool] = None
     base_salary: float
     unpaid_salary_balance: float
+    latest_pay_period_end: Optional[date] = None
+    latest_payout_status: Optional[str] = None
+    outstanding_periods_count: int = 0
 
     class Config:
         from_attributes = True
@@ -159,7 +215,10 @@ class SalaryHistoryResponse(BaseModel):
     gross_salary: float
     total_deductions: float
     net_salary: float
+    paid_amount: float = 0.0
+    adjusted_amount: float = 0.0
     payout_status: str
+    paid_at: Optional[datetime] = None
 
     class Config:
         from_attributes = True
@@ -190,4 +249,4 @@ class SalaryLedgerUpdate(BaseModel):
 
 
 class SalaryHistoryUpdate(BaseModel):
-    payout_status: Optional[str] = Field(None, pattern="^(PENDING|PROCESSED)$")
+    payout_status: Optional[str] = Field(None, pattern="^(PENDING|PARTIAL|PROCESSED)$")
