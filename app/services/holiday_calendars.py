@@ -1,7 +1,8 @@
 """Service helpers for Role-Based Holiday Calendars, STAFF holiday links,
 and transactional employee holiday-calendar assignments (Phase 5B).
 """
-from typing import List, Optional
+from datetime import date, timedelta
+from typing import List, Optional, Sequence
 
 from fastapi import HTTPException
 from sqlalchemy import func, or_, select
@@ -504,3 +505,207 @@ async def assign_employee_holiday_calendar(
     await db.commit()
     await db.refresh(teacher)
     return serialize_employee_calendar_assignment(teacher, cal)
+
+
+def is_calendar_applicable_to_teacher(
+    calendar: Optional[HolidayCalendar],
+    staff_type: str,
+) -> bool:
+    """Return True iff `calendar` exists, is active, and accommodates `staff_type`."""
+    if calendar is None or not calendar.is_active:
+        return False
+    cal_target = (
+        calendar.target_staff_type.value
+        if hasattr(calendar.target_staff_type, "value")
+        else str(calendar.target_staff_type)
+    )
+    emp_type = staff_type.value if hasattr(staff_type, "value") else str(staff_type)
+    return cal_target == HolidayCalendarTargetEnum.ANY.value or cal_target == emp_type
+
+
+async def resolve_employee_holidays(
+    db: AsyncSession,
+    teachers: Sequence[Teacher],
+    *,
+    start_date: Optional[date] = None,
+    end_date: Optional[date] = None,
+    academic_session_id: Optional[int] = None,
+) -> dict[str, List[Holiday]]:
+    """Batch-resolve applicable Holiday rows per employee.
+
+    Resolution rules:
+    - ALL holidays always apply to all employees.
+    - STUDENT holidays never apply to employees.
+    - Employees with an active, staff-type-compatible assigned HolidayCalendar use
+      ALL holidays plus STAFF holidays explicitly linked to their calendar via
+      HolidayCalendarEntry (assigned calendar is authoritative over legacy TEACHER).
+    - Employees without a valid active assigned calendar (unassigned, inactive, or
+      incompatible calendar) fall back to legacy holiday behavior: ALL + TEACHER for
+      TEACHING employees, and ALL only for NON_TEACHING employees.
+    """
+    teacher_list = list(teachers)
+    if not teacher_list:
+        return {}
+
+    calendar_ids = {
+        int(t.holiday_calendar_id)
+        for t in teacher_list
+        if t.holiday_calendar_id is not None
+    }
+    calendars_by_id: dict[int, HolidayCalendar] = {}
+    if calendar_ids:
+        cal_rows = (
+            await db.execute(
+                select(HolidayCalendar).where(HolidayCalendar.id.in_(calendar_ids))
+            )
+        ).scalars().all()
+        calendars_by_id = {c.id: c for c in cal_rows}
+
+    emp_state: list[tuple[str, str, Optional[int]]] = []
+    valid_cal_ids: set[int] = set()
+    needs_legacy_teacher = False
+
+    for teacher in teacher_list:
+        tid = str(teacher.id)
+        emp_staff_type = (
+            teacher.staff_type.value
+            if hasattr(teacher.staff_type, "value")
+            else str(teacher.staff_type)
+        )
+        cal = (
+            calendars_by_id.get(int(teacher.holiday_calendar_id))
+            if teacher.holiday_calendar_id is not None
+            else None
+        )
+        active_cal_id = (
+            cal.id if is_calendar_applicable_to_teacher(cal, emp_staff_type) else None
+        )
+        if active_cal_id is not None:
+            valid_cal_ids.add(active_cal_id)
+        elif emp_staff_type == StaffTypeEnum.TEACHING.value:
+            needs_legacy_teacher = True
+        emp_state.append((tid, emp_staff_type, active_cal_id))
+
+    global_targets = [HolidayTargetEnum.ALL.value]
+    if needs_legacy_teacher:
+        global_targets.append(HolidayTargetEnum.TEACHER.value)
+
+    global_query = select(Holiday).where(Holiday.applicable_to.in_(global_targets))
+    if start_date is not None:
+        global_query = global_query.where(Holiday.end_date >= start_date)
+    if end_date is not None:
+        global_query = global_query.where(Holiday.start_date <= end_date)
+    if academic_session_id is not None:
+        global_query = global_query.where(
+            Holiday.academic_session_id == academic_session_id
+        )
+
+    global_rows = (
+        await db.execute(
+            global_query.order_by(Holiday.start_date.asc(), Holiday.id.asc())
+        )
+    ).scalars().all()
+    all_holidays = [
+        h for h in global_rows if h.applicable_to == HolidayTargetEnum.ALL.value
+    ]
+    legacy_teacher_holidays = [
+        h for h in global_rows if h.applicable_to == HolidayTargetEnum.TEACHER.value
+    ]
+
+    staff_holidays_by_cal: dict[int, list[Holiday]] = {}
+    if valid_cal_ids:
+        cal_query = (
+            select(HolidayCalendarEntry.calendar_id, Holiday)
+            .join(Holiday, Holiday.id == HolidayCalendarEntry.holiday_id)
+            .where(
+                HolidayCalendarEntry.calendar_id.in_(valid_cal_ids),
+                Holiday.applicable_to == HolidayTargetEnum.STAFF.value,
+            )
+        )
+        if start_date is not None:
+            cal_query = cal_query.where(Holiday.end_date >= start_date)
+        if end_date is not None:
+            cal_query = cal_query.where(Holiday.start_date <= end_date)
+        if academic_session_id is not None:
+            cal_query = cal_query.where(
+                Holiday.academic_session_id == academic_session_id
+            )
+        cal_entry_rows = (
+            await db.execute(
+                cal_query.order_by(Holiday.start_date.asc(), Holiday.id.asc())
+            )
+        ).all()
+        for cid, hol in cal_entry_rows:
+            staff_holidays_by_cal.setdefault(int(cid), []).append(hol)
+
+    resolved: dict[str, List[Holiday]] = {}
+    for tid, emp_staff_type, active_cal_id in emp_state:
+        by_id: dict[int, Holiday] = {h.id: h for h in all_holidays}
+        if active_cal_id is not None:
+            for h in staff_holidays_by_cal.get(active_cal_id, ()):
+                by_id[h.id] = h
+        elif emp_staff_type == StaffTypeEnum.TEACHING.value:
+            for h in legacy_teacher_holidays:
+                by_id[h.id] = h
+        resolved[tid] = sorted(
+            by_id.values(), key=lambda h: (h.start_date, h.id)
+        )
+    return resolved
+
+
+async def resolve_employee_holiday_dates(
+    db: AsyncSession,
+    teachers: Sequence[Teacher],
+    *,
+    start_date: date,
+    end_date: date,
+) -> dict[str, set[date]]:
+    """Expand resolved employee holidays into deduplicated date sets within [start_date, end_date]."""
+    holidays_by_tid = await resolve_employee_holidays(
+        db,
+        teachers,
+        start_date=start_date,
+        end_date=end_date,
+    )
+    dates_by_tid: dict[str, set[date]] = {}
+    for tid, holidays in holidays_by_tid.items():
+        emp_dates: set[date] = set()
+        for h in holidays:
+            cur = max(start_date, h.start_date)
+            end_h = min(end_date, h.end_date)
+            while cur <= end_h:
+                emp_dates.add(cur)
+                cur += timedelta(days=1)
+        dates_by_tid[tid] = emp_dates
+    return dates_by_tid
+
+
+async def get_blocking_holiday_for_employee(
+    db: AsyncSession,
+    teacher: Teacher,
+    attendance_date: date,
+) -> Optional[Holiday]:
+    """Return the first resolved holiday blocking `attendance_date` for `teacher`, if any."""
+    resolved = await resolve_employee_holidays(
+        db,
+        [teacher],
+        start_date=attendance_date,
+        end_date=attendance_date,
+    )
+    matches = resolved.get(str(teacher.id), [])
+    return matches[0] if matches else None
+
+
+async def list_holidays_for_employee(
+    db: AsyncSession,
+    teacher: Teacher,
+    *,
+    academic_session_id: Optional[int] = None,
+) -> List[Holiday]:
+    """List resolved applicable holidays for an individual employee."""
+    resolved = await resolve_employee_holidays(
+        db,
+        [teacher],
+        academic_session_id=academic_session_id,
+    )
+    return resolved.get(str(teacher.id), [])

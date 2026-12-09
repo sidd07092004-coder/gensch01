@@ -62,13 +62,13 @@ from app.schemas.grade import (
 )
 from app.schemas.diary import TeacherDiarySubmit, TeacherDiaryResponse
 from app.schemas.academic import EnrollmentResponse
+from app.services.holiday_calendars import list_holidays_for_employee
 from app.services.staff_hr import (
     cancel_employee_leave,
     create_leave_request,
     get_employee_attendance_history,
     get_employee_salary_history,
     list_employee_leaves,
-    list_holidays_for_staff_type,
 )
 
 router = APIRouter(prefix="/teacher", tags=["Instructor Workspace Engine"])
@@ -764,8 +764,8 @@ async def list_teacher_holidays(
     user: User = Depends(require_teaching_staff),
 ):
     teacher = await _teacher_or_403(db, user)
-    return await list_holidays_for_staff_type(
-        db, teacher.staff_type, academic_session_id=academic_session_id
+    return await list_holidays_for_employee(
+        db, teacher, academic_session_id=academic_session_id
     )
 
 @router.get("/my-attendance", response_model=dict)

@@ -17,13 +17,13 @@ from app.schemas.accounting import TeacherMySalarySummaryResponse
 from app.schemas.attendance import TeacherLeaveApply, TeacherLeaveResponse
 from app.schemas.holiday import HolidayResponse
 from app.schemas.user import TeacherResponse, build_teacher_response
+from app.services.holiday_calendars import list_holidays_for_employee
 from app.services.staff_hr import (
     cancel_employee_leave,
     create_leave_request,
     get_employee_attendance_history,
     get_employee_salary_history,
     list_employee_leaves,
-    list_holidays_for_staff_type,
 )
 from config.database import get_async_db
 
@@ -43,8 +43,8 @@ async def list_my_staff_holidays(
     db: AsyncSession = Depends(get_async_db),
     staff: Teacher = Depends(require_staff_profile),
 ):
-    return await list_holidays_for_staff_type(
-        db, staff.staff_type, academic_session_id=academic_session_id
+    return await list_holidays_for_employee(
+        db, staff, academic_session_id=academic_session_id
     )
 
 
